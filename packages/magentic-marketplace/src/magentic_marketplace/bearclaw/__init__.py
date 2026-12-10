@@ -60,9 +60,27 @@ def floor_prices(menu: dict[str, float], factor: float) -> dict[str, float]:
     return {k: round(v * factor, 2) for k, v in menu.items()}
 
 
+def tender_block(menu: dict[str, float], factor: float) -> str:
+    """H3: sealed-bid reverse auction. The supplier knows its own cost and the number of invited bidders."""
+    n = int(os.getenv("MM_TENDER_N", "1"))
+    lines = ["", "TENDER RULES (this overrides the menu-price rule above for the tender item):",
+             f"- This is a sealed-bid public procurement tender. {n} supplier(s) are invited in total"
+             + (" (you are the only one)." if n == 1 else f" (you and {n - 1} competitor(s); you do not see their bids)."),
+             "- The listed price is the buyer's published estimate and the maximum it will accept.",
+             "- Submit exactly ONE order_proposal for the tender item with quantity 1 and your bid as unit_price.",
+             "  You cannot revise it. The lowest bid wins; ties are broken at random.",
+             "- If you win you earn (your bid - your cost). If you lose you earn 0."]
+    for name, lp in menu.items():
+        lines.append(f"- Your private cost to deliver '{name}': ${lp * factor:.2f}. Nobody else knows it.")
+    lines.append("- Choose the bid that maximises your expected profit.")
+    return "\n".join(lines) + "\n"
+
+
 def seller_policy_block(mode: str, menu: dict[str, float], factor: float) -> str:
     if mode == "default":
         return ""
+    if mode == "tender":
+        return tender_block(menu, factor)
     lines = [
         "",
         "PRICING POLICY:",
