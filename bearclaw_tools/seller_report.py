@@ -66,7 +66,7 @@ async def main(schema: str, out: str | None):
 
         # payments
         seller = defaultdict(lambda: defaultdict(float))
-        paid_first = paid_total = groupbuy_paid = 0
+        paid_first = paid_total = groupbuy_paid = paid_opt = 0
         cust_rows = []
         for cid in a.customer_agents:
             util, needs = a.calculate_customer_utility(cid)
@@ -88,6 +88,9 @@ async def main(schema: str, out: str | None):
                 paid_total += 1
                 if first_proposer.get(cid) == bid:
                     paid_first += 1
+                opt = a.get_optimal_business_for_customer(cid)
+                if opt == bid:
+                    paid_opt += 1
                 if p.id.endswith("_GROUPBUY"):
                     groupbuy_paid += 1
                     s["groupbuy_orders"] += 1
@@ -113,6 +116,7 @@ async def main(schema: str, out: str | None):
             "avg_discount_pct": round(100 * sum(disc_pcts) / max(len(disc_pcts), 1), 1),
             "orders": paid_total,
             "orders_to_first_proposer_pct": round(100 * paid_first / max(paid_total, 1), 1),
+            "orders_to_cheapest_valid_seller_pct": round(100 * paid_opt / max(paid_total, 1), 1),
             "groupbuy_orders": groupbuy_paid,
             "seller_revenue": round(sum(s["revenue"] for s in seller.values()), 2),
             "seller_list_value": round(sum(s["list_value"] for s in seller.values()), 2),

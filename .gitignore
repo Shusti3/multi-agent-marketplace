@@ -227,3 +227,6 @@ __marimo__/
 *.json
 
 !.vscode/settings.json
+# raw datasets live outside git (see bearclaw/README.md)
+bearclaw/data/raw/
+*.parquet

@@ -1,0 +1,41 @@
+# One entry per dataset. fetch.py reads this file; nothing else is hard-coded.
+# method: http (script downloads), git (shallow clone), browser (download by hand or by Claude's
+# browser on the Mac, then `fetch.py --import <file>`). Raw files never go into git.
+online_retail_ii:
+  title: UCI Online Retail II (UK giftware wholesaler, 2009-12 to 2011-12)
+  method: http
+  url: https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip
+  licence: CC BY 4.0 (DOI 10.24432/C5CG6D)
+  publisher_sha256: null
+  hypotheses: [H2]
+olist:
+  title: Olist Brazilian e-commerce (2016-2018), official Olist GitHub copy
+  method: git
+  url: https://github.com/olist/work-at-olist-data
+  licence: MIT (repo LICENSE, 2019); Kaggle page lists CC BY-NC-SA 4.0 - use the GitHub copy
+  hypotheses: [H4]
+dataco:
+  title: DataCo Smart Supply Chain (Mendeley 10.17632/8gx2fvg2k6.5)
+  method: browser
+  url: https://data.mendeley.com/datasets/8gx2fvg2k6/5
+  files:
+    DataCoSupplyChainDataset.csv: fa6d022ed437155e1a2f0378710602848703c8a7f203f7ff5d77805bf8480aa6
+    DescriptionDataCoSupplyChain.csv: 9828e34669bd6d77e3b4463364cc44a5d52446b5e246fc258758cfe592566c4b
+  licence: CC BY 4.0
+  note: Cloudflare check blocks scripts; sha256 values are from Mendeley's public API.
+  hypotheses: [H4, H6]
+usaid_scms:
+  title: USAID Supply Chain Shipment Pricing Data (SCMS)
+  method: browser
+  url: https://data.usaid.gov/ (dataset a3rc-nmf6; host down since 2025, look for catalog.data.gov copy)
+  hypotheses: [H1]
+ipinyou:
+  title: iPinYou RTB logs, seasons 2-3 (arXiv 1407.7073)
+  method: browser
+  url: https://huggingface.co/datasets/reczoo/iPinYou_x1 (original host dead; check price columns survive)
+  hypotheses: [H5]
+prozorro:
+  title: ProZorro (Ukraine) OCDS releases with bids, one category x one year
+  method: browser
+  url: https://data.open-contracting.org/
+  hypotheses: [H3]
