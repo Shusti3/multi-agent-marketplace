@@ -1,3 +1,16 @@
+dataco:
+  fetched: '2026-12-10T14:38:24+00:00'
+  files:
+  - bytes: 95910149
+    file: raw/dataco/DataCoSupplyChainDataset.csv
+    publisher_check: match
+    sha256: fa6d022ed437155e1a2f0378710602848703c8a7f203f7ff5d77805bf8480aa6
+  - bytes: 3444
+    file: raw/dataco/DescriptionDataCoSupplyChain.csv
+    publisher_check: match
+    sha256: 9828e34669bd6d77e3b4463364cc44a5d52446b5e246fc258758cfe592566c4b
+  licence: CC BY 4.0
+  source: https://data.mendeley.com/datasets/8gx2fvg2k6/5
 olist:
   fetched: '2026-12-10T14:08:54+00:00'
   files:
@@ -53,3 +66,13 @@ online_retail_ii:
     sha256: 572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb
   licence: CC BY 4.0 (DOI 10.24432/C5CG6D)
   source: https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip
+usaid_scms:
+  fetched: '2026-12-10T14:38:32+00:00'
+  files:
+  - bytes: 3785904
+    file: raw/usaid_scms/SCMS_Delivery_History_Dataset.csv
+    publisher_check: null
+    sha256: 918b992dd3e8d4b64d2a727b2c4ea607603d0c58f19484e73f7b78528c6a8673
+  licence: USAID metadata conflicts (CC BY-ND 4.0 link vs "CC-BY" text); internal
+    research only
+  source: https://media.githubusercontent.com/media/pandey-rakshit/data-library/fd850277077a6603f4bb516222b684c4755a23f1/FedEx/SCMS_Delivery_History_Dataset.csv

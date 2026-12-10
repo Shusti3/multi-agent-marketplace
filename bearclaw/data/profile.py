@@ -94,18 +94,99 @@ def olist(root):
     return params, checks, notes
 
 
-DATASETS = {"online_retail_ii": online_retail_ii, "olist": olist}
+def dataco(root):
+    d = pd.read_csv(root / "raw/dataco/DataCoSupplyChainDataset.csv", encoding="latin-1")
+    checks = [check("Mendeley shape 180,519 rows x 53 columns", d.shape == (180519, 53), f"shape={d.shape}")]
+    d["od"] = pd.to_datetime(d["order date (DateOrders)"], format="%m/%d/%Y %H:%M")
+    sched = d.groupby("Shipping Mode")["Days for shipment (scheduled)"].agg(["min", "max"])
+    fixed = bool((sched["min"] == sched["max"]).all())
+    late = d["Days for shipping (real)"] > d["Days for shipment (scheduled)"]
+    leak = bool((d.Late_delivery_risk == late.astype(int)).all())
+    status_leak = pd.crosstab(d["Delivery Status"], d.Late_delivery_risk)
+    region_late = d.groupby("Order Region").Late_delivery_risk.mean()
+    orders = d.drop_duplicates("Order Id")
+    daily = orders.groupby(orders.od.dt.date).size()
+    masked = {c: d[c].astype(str).str.fullmatch(r"X+").mean() for c in ["Customer Email", "Customer Password"]}
+    checks += [
+        check("WARN realism: promised days vary within a shipping mode", not fixed, sched.to_dict("index")),
+        check("WARN leakage: late label is not just real>scheduled", not leak, f"identical={leak}"),
+        check("WARN realism: late rate varies by region", region_late.std() > 0.03,
+              f"region late-rate range {region_late.min():.3f}-{region_late.max():.3f}"),
+        check("personal columns are masked", min(masked.values()) > 0.99, {k: round(v, 4) for k, v in masked.items()}),
+    ]
+    params = {
+        "rows": len(d), "orders": int(d["Order Id"].nunique()), "customers": int(d["Customer Id"].nunique()),
+        "products": int(d["Product Card Id"].nunique()),
+        "date_range": [str(d.od.min().date()), str(d.od.max().date())],
+        "late_share": round(float(d.Late_delivery_risk.mean()), 4),
+        "late_share_by_mode": d.groupby("Shipping Mode").Late_delivery_risk.mean().round(3).to_dict(),
+        "mode_mix": d["Shipping Mode"].value_counts(normalize=True).round(3).to_dict(),
+        "scheduled_days_by_mode": sched["max"].to_dict(),
+        "real_days_by_mode_mean": d.groupby("Shipping Mode")["Days for shipping (real)"].mean().round(2).to_dict(),
+        "orders_per_day_quantiles": daily.quantile([.1, .5, .9]).round(1).to_dict(),
+        "profit_ratio_median": round(float(d["Order Item Profit Ratio"].median()), 3),
+        "segment_mix": d["Customer Segment"].value_counts(normalize=True).round(3).to_dict(),
+        "delivery_status_vs_label": status_leak.to_dict(),
+    }
+    notes = ["Looks generated: promised days are a constant per shipping mode and the late rate is flat across regions.",
+             "Use only as a skeleton (shipping modes, regions, order volumes, segments); never as evidence about promises.",
+             "Delivery Status and Late_delivery_risk encode the outcome: never feed them to an agent as context.",
+             "Customer name/email/password columns are dropped before anything leaves raw/."]
+    return params, checks, notes
+
+
+def usaid_scms(root):
+    s = pd.read_csv(root / "raw/usaid_scms/SCMS_Delivery_History_Dataset.csv", lineterminator="\r", encoding="utf-8-sig")
+    checks = [check("shape 10,324 x 33 (USAID metadata)", s.shape == (10324, 33), f"shape={s.shape}")]
+    for c in ["Scheduled Delivery Date", "Delivered to Client Date"]:
+        s[c] = pd.to_datetime(s[c], format="%d-%b-%y", errors="coerce")
+    s["late_days"] = (s["Delivered to Client Date"] - s["Scheduled Delivery Date"]).dt.days
+    s["freight"] = pd.to_numeric(s["Freight Cost (USD)"], errors="coerce")
+    ftext = s["Freight Cost (USD)"].where(s.freight.isna()).str.extract(r"^(See|Freight Included|Invoiced Separately)")[0]
+    direct = s[s["Fulfill Via"].eq("Direct Drop")]
+    v = direct.groupby("Vendor").agg(n=("ID", "size"), late=("late_days", lambda x: (x > 0).mean()))
+    v = v[v.n >= 30]
+    fs = (s.freight / s["Line Item Value"]).where(s["Line Item Value"] > 0)
+    items = s[~s.Vendor.eq("SCMS from RDC")].groupby("Item Description").Vendor.nunique()
+    checks += [
+        check("dates parse", s.late_days.notna().mean() > 0.99, f"parsed={s.late_days.notna().mean():.3f}"),
+        check("WARN realism: exact-on-schedule share below 40%", (s.late_days == 0).mean() < 0.4,
+              f"on exact date={(s.late_days == 0).mean():.1%} (suggests schedule dates were reset; late rates are lower bounds)"),
+    ]
+    params = {
+        "rows": len(s), "countries": int(s.Country.nunique()), "vendors": int(s.Vendor.nunique()),
+        "years": [int(s["Scheduled Delivery Date"].dt.year.min()), int(s["Scheduled Delivery Date"].dt.year.max())],
+        "line_value_total_usd": round(float(s["Line Item Value"].sum()), 0),
+        "freight_numeric_share": round(float(s.freight.notna().mean()), 3),
+        "freight_text_kinds": ftext.value_counts().to_dict(),
+        "freight_share_of_value_median_by_mode": fs.groupby(s["Shipment Mode"]).median().round(3).to_dict(),
+        "late_share_all": round(float((s.late_days > 0).mean()), 3),
+        "late_share_by_fulfil": s.groupby("Fulfill Via").late_days.apply(lambda x: (x > 0).mean()).round(3).to_dict(),
+        "late_days_median_when_late": float(s.late_days[s.late_days > 0].median()),
+        "vendors_30plus_direct": len(v), "vendor_late_share_range": [round(float(v.late.min()), 3), round(float(v.late.max()), 3)],
+        "items_with_2plus_vendors": int((items >= 2).sum()), "items_total": int(len(items)),
+    }
+    notes = ["Unofficial mirror; licence metadata conflicts: internal research only, do not redistribute.",
+             "Warehouse (RDC) shipments hide the real vendor: H1 supplier choice uses Direct Drop rows.",
+             "Freight is text in ~40% of rows: resolve 'See ASN' references, treat 'Included' as zero separate freight."]
+    return params, checks, notes
+
+
+DATASETS = {"online_retail_ii": online_retail_ii, "olist": olist, "dataco": dataco, "usaid_scms": usaid_scms}
 
 
 def write(name, params, checks, notes):
     (HERE / "params").mkdir(exist_ok=True); (HERE / "cards").mkdir(exist_ok=True)
     (HERE / f"params/{name}.json").write_text(json.dumps(params, indent=2, default=str))
     lines = [f"# Data card: {name}", "", "Generated by `bearclaw/data/profile.py`; do not edit by hand.", "", "## Checks", ""]
-    lines += [f"- {'PASS' if c['pass'] else 'FAIL'}: {c['check']} ({c['detail']})" for c in checks]
+    lines += [f"- {'PASS' if c['pass'] else ('WARN' if c['check'].startswith('WARN') else 'FAIL')}: "
+              f"{c['check'].removeprefix('WARN ')} ({c['detail']})" for c in checks]
     lines += ["", "## Calibration parameters", "", "```json", json.dumps(params, indent=2, default=str), "```", "", "## Notes", ""]
     lines += [f"- {n}" for n in notes]
     (HERE / f"cards/{name}.md").write_text("\n".join(lines) + "\n")
-    print(name, "checks:", sum(c["pass"] for c in checks), "/", len(checks))
+    hard = [c for c in checks if not c["check"].startswith("WARN")]
+    print(name, "hard checks passed:", sum(c["pass"] for c in hard), "/", len(hard),
+          "| warnings:", sum(not c["pass"] for c in checks if c["check"].startswith("WARN")))
 
 
 if __name__ == "__main__":

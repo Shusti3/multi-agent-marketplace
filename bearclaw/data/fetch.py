@@ -82,7 +82,10 @@ def main() -> None:
                 shutil.unpack_archive(f, dest)
                 moved += [p for p in dest.rglob("*") if p.is_file()]
             else:
-                moved.append(Path(shutil.copy2(f, dest / f.name)))
+                target = dest / f.name
+                if f.resolve() != target.resolve():
+                    shutil.copy2(f, target)
+                moved.append(target)
         record(name, moved, root)
         return
     for name in a.only or SOURCES:

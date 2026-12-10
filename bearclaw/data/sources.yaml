@@ -22,12 +22,21 @@ dataco:
     DataCoSupplyChainDataset.csv: fa6d022ed437155e1a2f0378710602848703c8a7f203f7ff5d77805bf8480aa6
     DescriptionDataCoSupplyChain.csv: 9828e34669bd6d77e3b4463364cc44a5d52446b5e246fc258758cfe592566c4b
   licence: CC BY 4.0
-  note: Cloudflare check blocks scripts; sha256 values are from Mendeley's public API.
+  note: >-
+    Mendeley blocks scripted downloads (Cloudflare). Imported 2026-12-10 from the public GitHub copy
+    McGill-MMA-EnterpriseAnalytics/DataCo_Supply_Chain (data/raw), which had LF line endings; after
+    restoring CRLF the file is byte-identical to Mendeley's published sha256 (publisher_check: match).
+    Description file from Shwetankrok/Data-Co-Supply-Chain-Analytics, also an exact match.
   hypotheses: [H4, H6]
 usaid_scms:
   title: USAID Supply Chain Shipment Pricing Data (SCMS)
-  method: browser
-  url: https://data.usaid.gov/ (dataset a3rc-nmf6; host down since 2025, look for catalog.data.gov copy)
+  method: http
+  url: https://media.githubusercontent.com/media/pandey-rakshit/data-library/fd850277077a6603f4bb516222b684c4755a23f1/FedEx/SCMS_Delivery_History_Dataset.csv
+  licence: USAID metadata conflicts (CC BY-ND 4.0 link vs "CC-BY" text); internal research only
+  note: >-
+    Original data.usaid.gov/api/views/a3rc-nmf6 is dead (USAID closed 2025). Unofficial GitHub mirror,
+    no publisher checksum; validated by shape (10,324 rows x 33 columns, 2006-2015) against the USAID
+    metadata. CR-only line endings.
   hypotheses: [H1]
 ipinyou:
   title: iPinYou RTB logs, seasons 2-3 (arXiv 1407.7073)
