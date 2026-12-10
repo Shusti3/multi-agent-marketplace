@@ -244,7 +244,33 @@ def opentender_eu(root):
     return params, checks, notes
 
 
-DATASETS = {"opentender_eu": opentender_eu, "ipinyou": ipinyou, "online_retail_ii": online_retail_ii, "olist": olist, "dataco": dataco, "usaid_scms": usaid_scms}
+def brunel_logistics(root):
+    x = pd.read_excel(root / "raw/brunel_logistics/supply_chain_logistics_problem.xlsx", sheet_name=None)
+    o, fr, cap = x["OrderList"], x["FreightRates"], x["WhCapacities"]
+    cap.columns = [c.strip() for c in cap.columns]
+    checks = [check("sheets OrderList 9,215 rows and 7 sheets", len(o) == 9215 and len(x) == 7, f"orders={len(o)} sheets={len(x)}")]
+    per_day = o.groupby("Order Date").size()
+    plant_load = o.groupby("Plant Code").size() / max(per_day.size, 1)
+    capd = cap.set_index("Plant ID")["Daily Capacity"]
+    over = (plant_load / capd.reindex(plant_load.index)).dropna()
+    checks.append(check("WARN coverage: more than one order date", per_day.size > 1, f"order dates={per_day.size}"))
+    lane = fr.groupby(["orig_port_cd", "dest_port_cd", "svc_cd"]).rate.agg(["min", "max"])
+    params = {
+        "orders": len(o), "order_dates": int(per_day.size), "customers": int(o.Customer.nunique()),
+        "plants": int(o["Plant Code"].nunique()), "carriers": int(fr.Carrier.nunique()),
+        "service_levels": o["Service Level"].value_counts().to_dict(),
+        "plant_daily_capacity_quantiles": capd.quantile([.1, .5, .9]).to_dict(),
+        "plant_load_over_capacity_max": round(float(over.max()), 3) if len(over) else None,
+        "lanes": len(lane), "rate_max_over_min_median_per_lane": round(float((lane["max"] / lane["min"].replace(0, np.nan)).median()), 3),
+        "ship_late_day_share": round(float((o["Ship Late Day count"] > 0).mean()), 4),
+        "vmi_customer_plants": len(x["VmiCustomers"]),
+    }
+    notes = ["Real anonymised orders with plant capacities, carrier rate cards and service levels: the H6 capacity world.",
+             "Value per order is not given; department values stay an explicit, swept assumption."]
+    return params, checks, notes
+
+
+DATASETS = {"brunel_logistics": brunel_logistics, "opentender_eu": opentender_eu, "ipinyou": ipinyou, "online_retail_ii": online_retail_ii, "olist": olist, "dataco": dataco, "usaid_scms": usaid_scms}
 
 
 def write(name, params, checks, notes):

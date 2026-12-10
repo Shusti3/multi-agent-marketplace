@@ -62,3 +62,12 @@ opentender_eu:
     Only main, awards, tender_lots and bids_statistics are extracted. Number of bids per lot uses the
     'electronicBids' statistic (the plain 'bids' measure is rare in 2024 eForms) - a proxy.
   hypotheses: [H3]
+brunel_logistics:
+  title: Supply Chain Logistics Problem Dataset (Brunel University London, figshare 7558679)
+  method: http
+  url: https://ndownloader.figshare.com/files/20162015
+  save_as: supply_chain_logistics_problem.xlsx
+  publisher_md5:
+    supply_chain_logistics_problem.xlsx: 2a05e8f60a6dda8ac318084f4183b29f
+  licence: CC BY 4.0 (published 2019-12-13)
+  hypotheses: [H6]

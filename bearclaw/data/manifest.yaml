@@ -1,3 +1,12 @@
+brunel_logistics:
+  fetched: '2026-12-10T14:52:31+00:00'
+  files:
+  - bytes: 794602
+    file: raw/brunel_logistics/supply_chain_logistics_problem.xlsx
+    publisher_check: match (md5)
+    sha256: ae9af5248202d147e8a3514c30d81542db628009544e5accafb59452a5d24d3f
+  licence: CC BY 4.0 (published 2019-12-13)
+  source: https://ndownloader.figshare.com/files/20162015
 dataco:
   fetched: '2026-12-10T14:38:24+00:00'
   files:

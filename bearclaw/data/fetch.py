@@ -34,6 +34,9 @@ def record(name: str, files: list[Path], root: Path) -> None:
         check = None
         if p.name in expected:
             check = "match" if expected[p.name] == digest else "MISMATCH"
+        md5s = SOURCES[name].get("publisher_md5") or {}
+        if p.name in md5s:
+            check = "match (md5)" if hashlib.md5(p.read_bytes()).hexdigest() == md5s[p.name] else "MISMATCH"
         entries.append({"file": str(p.relative_to(root)), "bytes": p.stat().st_size,
                         "sha256": digest, "publisher_check": check})
     manifest[name] = {"source": SOURCES[name]["url"], "licence": SOURCES[name].get("licence"),
@@ -50,7 +53,7 @@ def fetch(name: str, root: Path) -> None:
     src, dest = SOURCES[name], root / "raw" / name
     dest.mkdir(parents=True, exist_ok=True)
     if src["method"] == "http":
-        target = dest / Path(src["url"].split("name=")[-1]).name.replace("+", "_")
+        target = dest / (src.get("save_as") or Path(src["url"].split("name=")[-1]).name.replace("+", "_"))
         if not target.exists():
             urllib.request.urlretrieve(src["url"], target)
         if target.suffix == ".zip":
