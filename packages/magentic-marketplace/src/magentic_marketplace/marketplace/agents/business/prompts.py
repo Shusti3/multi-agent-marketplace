@@ -3,6 +3,7 @@
 from magentic_marketplace.platform.logger import MarketplaceLogger
 
 from ...shared.models import Business
+from magentic_marketplace import bearclaw as _bc
 
 
 class PromptsHandler:
@@ -95,7 +96,7 @@ Your business:
 - Menu items and prices:
 {menu_block}
 ONLY tell potential customers what you have on the menu with CORRECT PRICES.
-
+{_bc.seller_policy_block(_bc.seller_mode(self.business.id), self.business.menu_features, self.business.min_price_factor)}
 Conversation so far:
 {earlier_conversation_history}
 

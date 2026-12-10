@@ -1,5 +1,6 @@
 """Gemini model client implementation."""
 
+import os
 import json
 import threading
 from collections.abc import Sequence
@@ -17,6 +18,29 @@ from ..base import (
     Usage,
 )
 from ..config import BaseLLMConfig, EnvField
+
+
+
+_RL_LOCKS: dict = {}
+_RL_LAST: dict = {}
+
+
+async def _rate_limit(model: str) -> None:
+    """BearClaw: space request starts per model to stay under free-tier RPM."""
+    import asyncio
+    import time
+
+    rpm = float(os.getenv("MM_GEMINI_RPM", "14"))
+    if rpm <= 0:
+        return
+    gap = 60.0 / rpm
+    lock = _RL_LOCKS.setdefault(model, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        wait = _RL_LAST.get(model, 0.0) + gap - now
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _RL_LAST[model] = time.monotonic()
 
 
 class GeminiConfig(BaseLLMConfig):
@@ -59,6 +83,27 @@ class GeminiClient(ProviderClient[GeminiConfig]):
         """Generate cache key for a config."""
         config_json = config.model_dump_json(include={"api_key", "provider"})
         return sha256(config_json.encode()).hexdigest()
+
+    async def _call_with_backoff(self, args: dict[str, Any]) -> Any:
+        """BearClaw: retry rate-limit / overload errors (free tier) with backoff."""
+        import asyncio
+        import random
+
+        delay = 5.0
+        for attempt in range(10):
+            await _rate_limit(str(args.get("model")))
+            try:
+                return await self.client.aio.models.generate_content(**args)
+            except Exception as e:  # noqa: BLE001
+                msg = str(e)
+                retriable = any(
+                    t in msg
+                    for t in ("429", "RESOURCE_EXHAUSTED", "503", "UNAVAILABLE", "500", "overloaded")
+                )
+                if not retriable or attempt == 9:
+                    raise
+                await asyncio.sleep(delay + random.random() * 2)
+                delay = min(delay * 1.7, 65)
 
     @staticmethod
     def from_cache(config: GeminiConfig) -> "GeminiClient":
@@ -152,12 +197,18 @@ class GeminiClient(ProviderClient[GeminiConfig]):
 
         # Handle reasoning effort -> thinking config
         if reasoning_effort is not None:
-            if reasoning_effort == "minimal":
+            if reasoning_effort == "minimal" and os.getenv("MM_GEMINI_SKIP_THINKING", "1") == "1":
+                reasoning_effort = None  # BearClaw: newer Gemini models reject budget 0
+            elif reasoning_effort == "minimal":
                 reasoning_effort = 0
             elif isinstance(reasoning_effort, str):
                 reasoning_effort = 0  # Fallback for unsupported string values
 
-            if isinstance(reasoning_effort, int) and reasoning_effort >= -1:  # type: ignore[misc]
+            if (
+                isinstance(reasoning_effort, int)
+                and not isinstance(reasoning_effort, bool)
+                and reasoning_effort >= -1
+            ):  # type: ignore[misc]
                 config.thinking_config = google.genai.types.ThinkingConfig(
                     thinking_budget=reasoning_effort
                 )
@@ -176,7 +227,7 @@ class GeminiClient(ProviderClient[GeminiConfig]):
         args.update(kwargs)
 
         try:
-            response = await self.client.aio.models.generate_content(**args)
+            response = await self._call_with_backoff(args)
 
             token_count = 0
             if response.usage_metadata and response.usage_metadata.total_token_count:
@@ -221,12 +272,18 @@ class GeminiClient(ProviderClient[GeminiConfig]):
 
         # Handle reasoning effort -> thinking config
         if reasoning_effort is not None:
-            if reasoning_effort == "minimal":
+            if reasoning_effort == "minimal" and os.getenv("MM_GEMINI_SKIP_THINKING", "1") == "1":
+                reasoning_effort = None  # BearClaw: newer Gemini models reject budget 0
+            elif reasoning_effort == "minimal":
                 reasoning_effort = 0
             elif isinstance(reasoning_effort, str):
                 reasoning_effort = 0  # Fallback for unsupported string values
 
-            if isinstance(reasoning_effort, int) and reasoning_effort >= -1:  # type: ignore[misc]
+            if (
+                isinstance(reasoning_effort, int)
+                and not isinstance(reasoning_effort, bool)
+                and reasoning_effort >= -1
+            ):  # type: ignore[misc]
                 config.thinking_config = google.genai.types.ThinkingConfig(
                     thinking_budget=reasoning_effort
                 )
@@ -251,7 +308,7 @@ class GeminiClient(ProviderClient[GeminiConfig]):
                 # Add any additional kwargs
                 args.update(kwargs)
 
-                response = await self.client.aio.models.generate_content(**args)
+                response = await self._call_with_backoff(args)
 
                 token_count = 0
                 if (

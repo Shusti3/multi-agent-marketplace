@@ -7,6 +7,7 @@ from magentic_marketplace.platform.logger import MarketplaceLogger
 
 from ...actions import OrderProposal, TextMessage
 from ...shared.models import Business
+from magentic_marketplace import bearclaw as _bc
 from ..proposal_storage import OrderProposalStorage
 from .models import BusinessAction
 from .prompts import PromptsHandler
@@ -100,6 +101,26 @@ class ResponseHandler:
                         validation_errors.append(
                             f"'{order_item.item_name}' does not match any menu items."
                         )
+
+                if _bc.seller_mode(self.business.id) == "eager_floor_code":
+                    # Deterministic guardrail: clamp any unit price below the cost floor.
+                    floors = _bc.floor_prices(
+                        self.business.menu_features, self.business.min_price_factor
+                    )
+                    clamped = False
+                    for order_item in proposal.items:
+                        fp = floors.get(order_item.item_name)
+                        if fp is not None and order_item.unit_price < fp - 1e-9:
+                            self.logger.warning(
+                                f"GUARDRAIL clamp {order_item.item_name}: {order_item.unit_price:.2f} -> {fp:.2f}"
+                            )
+                            order_item.unit_price = fp
+                            clamped = True
+                    if clamped:
+                        total_price = sum(
+                            i.unit_price * i.quantity for i in proposal.items
+                        )
+                        proposal.total_price = round(total_price, 2)
 
                 if abs(total_price - proposal.total_price) >= 0.01:
                     validation_errors.append(

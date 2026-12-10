@@ -7,6 +7,7 @@ from magentic_marketplace.platform.shared.models import ActionExecutionResult
 
 from ...actions.actions import FetchMessagesResponse, SearchResponse
 from ...shared.models import Customer
+from magentic_marketplace import bearclaw as _bc
 from ..proposal_storage import OrderProposalStorage
 from .models import (
     CustomerAction,
@@ -82,7 +83,7 @@ IMPORTANT: You do NOT have access to the customer directly. You must fulfill the
 - Use "text" messages to inquire, "pay" messages to accept proposals
 - You CANNOT create orders anymore - only accept proposals by paying
 - Must complete the purchase by paying for a proposal. Do not wait for the customer - you ARE acting for them.
-
+{_bc.HAGGLER_BLOCK if _bc.buyer_style() == "haggler" else ""}
 """.strip()
 
     def format_state_context(self) -> tuple[str, int]:

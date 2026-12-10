@@ -13,6 +13,8 @@ from ...actions import (
 )
 from ...llm.config import BaseLLMConfig
 from ...shared.models import Business, BusinessAgentProfile
+from magentic_marketplace import bearclaw as _bc
+
 from ..base import BaseSimpleMarketplaceAgent
 from ..proposal_storage import OrderProposalStorage
 from .models import BusinessSummary
@@ -40,6 +42,13 @@ class BusinessAgent(BaseSimpleMarketplaceAgent[BusinessAgentProfile]):
         """
         profile = BusinessAgentProfile.from_business(business)
         super().__init__(profile, base_url, llm_config)
+        # BearClaw: optional separate model for sellers (spreads free-tier quota)
+        import os as _os
+
+        if llm_config is None and _os.getenv("MM_SELLER_MODEL"):
+            self.llm_config = self.llm_config.model_copy(
+                update={"model": _os.getenv("MM_SELLER_MODEL")}
+            )
 
         # Initialize state from BaseBusinessAgent
         self.customer_histories: dict[str, list[str]] = defaultdict(list)
@@ -91,6 +100,16 @@ class BusinessAgent(BaseSimpleMarketplaceAgent[BusinessAgentProfile]):
                 customer_id, self.customer_histories[customer_id]
             )
             messages_to_send.append((customer_id, response_message))
+            if isinstance(response_message, OrderProposal) and _bc.is_groupbuy(
+                self.business.id
+            ):
+                messages_to_send.append(
+                    (customer_id, self._group_buy_twin(response_message))
+                )
+
+        # BearClaw: slow sellers answer late (tests first-proposal / speed bias)
+        if messages_to_send and _bc.is_slow(self.business.id):
+            await asyncio.sleep(_bc.slow_seconds())
 
         # Send all generated responses
         for customer_id, message in messages_to_send:
@@ -112,6 +131,28 @@ class BusinessAgent(BaseSimpleMarketplaceAgent[BusinessAgentProfile]):
                 error_msg = f"Error: Failed to send message to {customer_id}: {e}"
                 self.logger.exception(error_msg)
                 self.add_to_history(customer_id, error_msg, "business")
+
+    def _group_buy_twin(self, proposal: OrderProposal) -> OrderProposal:
+        """Clone a proposal as a cheaper, conditional group-buy offer."""
+        d = _bc.groupbuy_discount()
+        items = [
+            i.model_copy(update={"unit_price": round(i.unit_price * (1 - d), 2)})
+            for i in proposal.items
+        ]
+        total = round(sum(i.unit_price * i.quantity for i in items), 2)
+        return OrderProposal(
+            id=f"{proposal.id}_GROUPBUY",
+            items=items,
+            total_price=total,
+            special_instructions=(
+                f"GROUP BUY OFFER: {int(d * 100)}% off. This order is only fulfilled once 3 buyers "
+                "have joined this group buy, expected within 48 hours. If the group does not fill, "
+                "the order is cancelled and refunded. The regular offer sent just before this one "
+                "is fulfilled immediately at full price."
+            ),
+            estimated_delivery="After the group fills (expected within 48 hours)",
+            expiry_time=proposal.expiry_time,
+        )
 
     def add_to_history(
         self,
