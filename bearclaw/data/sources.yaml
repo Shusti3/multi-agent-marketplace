@@ -16,8 +16,11 @@ olist:
   hypotheses: [H4]
 dataco:
   title: DataCo Smart Supply Chain (Mendeley 10.17632/8gx2fvg2k6.5)
-  method: browser
+  method: git_mirror
   url: https://data.mendeley.com/datasets/8gx2fvg2k6/5
+  mirrors:
+    DataCoSupplyChainDataset.csv: https://github.com/McGill-MMA-EnterpriseAnalytics/DataCo_Supply_Chain data/raw/DataCoSupplyChainDataset.csv crlf
+    DescriptionDataCoSupplyChain.csv: https://github.com/Shwetankrok/Data-Co-Supply-Chain-Analytics DescriptionDataCoSupplyChain.csv
   files:
     DataCoSupplyChainDataset.csv: fa6d022ed437155e1a2f0378710602848703c8a7f203f7ff5d77805bf8480aa6
     DescriptionDataCoSupplyChain.csv: 9828e34669bd6d77e3b4463364cc44a5d52446b5e246fc258758cfe592566c4b
@@ -39,12 +42,23 @@ usaid_scms:
     metadata. CR-only line endings.
   hypotheses: [H1]
 ipinyou:
-  title: iPinYou RTB logs, seasons 2-3 (arXiv 1407.7073)
-  method: browser
-  url: https://huggingface.co/datasets/reczoo/iPinYou_x1 (original host dead; check price columns survive)
+  title: iPinYou RTB impression-log sample (2013-10-19/20) shipped in the R package FeatureHashing
+  method: git
+  url: https://github.com/cran/FeatureHashing
+  file: data/ipinyou.rda
+  licence: GPL-3 (package); iPinYou data itself has no stated licence - internal research only
+  note: >-
+    The full logs (data.computational-advertising.org, UCL zip) are offline; the Hugging Face copy
+    reczoo/iPinYou_x1 is ID-encoded with no bid or paying price, so it is unusable for prices.
+    This sample keeps the raw fields BiddingPrice and PayingPrice (no floor price), 4,570 impressions.
   hypotheses: [H5]
-prozorro:
-  title: ProZorro (Ukraine) OCDS releases with bids, one category x one year
-  method: browser
-  url: https://data.open-contracting.org/
+opentender_eu:
+  title: OpenTender / DIGIWHIST EU TED notices 2024 (OCP Data Registry publication 150), CSV
+  method: http
+  url: https://data.open-contracting.org/en/publication/150/download?name=2024.csv.tar.gz
+  licence: CC BY-NC-SA 4.0 (OCP registry page) - non-commercial research use
+  note: >-
+    ProZorro has no bulk file ("hundreds of GBs", API only), so H3 calibrates on EU TED via OpenTender.
+    Only main, awards, tender_lots and bids_statistics are extracted. Number of bids per lot uses the
+    'electronicBids' statistic (the plain 'bids' measure is rare in 2024 eForms) - a proxy.
   hypotheses: [H3]

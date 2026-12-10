@@ -50,17 +50,33 @@ def fetch(name: str, root: Path) -> None:
     src, dest = SOURCES[name], root / "raw" / name
     dest.mkdir(parents=True, exist_ok=True)
     if src["method"] == "http":
-        target = dest / Path(src["url"]).name.replace("+", "_")
+        target = dest / Path(src["url"].split("name=")[-1]).name.replace("+", "_")
         if not target.exists():
             urllib.request.urlretrieve(src["url"], target)
         if target.suffix == ".zip":
             shutil.unpack_archive(target, dest)
-        record(name, [p for p in dest.rglob("*") if p.is_file()], root)
+        record(name, [target] if target.name.endswith(".tar.gz") else [p for p in dest.rglob("*") if p.is_file()], root)
     elif src["method"] == "git":
         repo = dest / "src"
         if not repo.exists():
             subprocess.run(["git", "clone", "--depth", "1", src["url"], str(repo)], check=True)
-        record(name, [p for p in repo.rglob("*.csv")], root)
+        pick = [repo / src["file"]] if src.get("file") else list(repo.rglob("*.csv"))
+        record(name, pick, root)
+    elif src["method"] == "git_mirror":
+        # public GitHub copies, accepted only if they match the publisher's sha256 (after restoring line endings)
+        files = []
+        for fname, spec in src["mirrors"].items():
+            repo_url, path, *fix = spec.split()
+            tmp = dest / ("_mirror_" + Path(repo_url).name)
+            if not tmp.exists():
+                subprocess.run(["git", "clone", "--depth", "1", repo_url, str(tmp)], check=True,
+                               env={**__import__("os").environ, "GIT_LFS_SKIP_SMUDGE": "0"})
+            data = (tmp / path).read_bytes()
+            if "crlf" in fix and b"\r\n" not in data[:10000]:
+                data = data.replace(b"\n", b"\r\n")
+            (dest / fname).write_bytes(data)
+            files.append(dest / fname)
+        record(name, files, root)
     else:
         print(f"{name}: browser download needed -> {src['url']}; then run with --import {name} <file>")
 

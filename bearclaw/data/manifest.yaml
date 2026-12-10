@@ -11,6 +11,16 @@ dataco:
     sha256: 9828e34669bd6d77e3b4463364cc44a5d52446b5e246fc258758cfe592566c4b
   licence: CC BY 4.0
   source: https://data.mendeley.com/datasets/8gx2fvg2k6/5
+ipinyou:
+  fetched: '2026-12-10T14:40:41+00:00'
+  files:
+  - bytes: 305805
+    file: raw/ipinyou/src/data/ipinyou.rda
+    publisher_check: null
+    sha256: 0309745a7a9e3e85df5e102750329b35d2cc48a2720712fd2d974cb691a147e6
+  licence: GPL-3 (package); iPinYou data itself has no stated licence - internal research
+    only
+  source: https://github.com/cran/FeatureHashing
 olist:
   fetched: '2026-12-10T14:08:54+00:00'
   files:
@@ -66,6 +76,15 @@ online_retail_ii:
     sha256: 572e36277c2390fbfde10664750731e0a86f55e33470d91919085f0408e67bfb
   licence: CC BY 4.0 (DOI 10.24432/C5CG6D)
   source: https://archive.ics.uci.edu/static/public/502/online+retail+ii.zip
+opentender_eu:
+  fetched: '2026-12-10T14:46:40+00:00'
+  files:
+  - bytes: 425788525
+    file: raw/opentender_eu/2024.csv.tar.gz
+    publisher_check: null
+    sha256: 725cb73e5266fa056cfc7bdd0b5bde0bfdef52655cb341feaa0e88763de4442d
+  licence: CC BY-NC-SA 4.0 (OCP registry page) - non-commercial research use
+  source: https://data.open-contracting.org/en/publication/150/download?name=2024.csv.tar.gz
 usaid_scms:
   fetched: '2026-12-10T14:38:32+00:00'
   files:

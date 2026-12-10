@@ -172,7 +172,79 @@ def usaid_scms(root):
     return params, checks, notes
 
 
-DATASETS = {"online_retail_ii": online_retail_ii, "olist": olist, "dataco": dataco, "usaid_scms": usaid_scms}
+def ipinyou(root):
+    import warnings, rdata
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        d = rdata.read_rda(root / "raw/ipinyou/src/data/ipinyou.rda")
+    df = pd.concat([d["ipinyou.train"].assign(day="2013-10-19"), d["ipinyou.test"].assign(day="2013-10-20")])
+    df[["BiddingPrice", "PayingPrice"]] = df[["BiddingPrice", "PayingPrice"]].astype(float)
+    r = df.PayingPrice / df.BiddingPrice
+    checks = [check("sample size 2,363 + 2,207 impressions", len(df) == 4570, f"rows={len(df)}"),
+              check("second-price rule: paying price <= bid", (df.PayingPrice <= df.BiddingPrice).all(),
+                    f"violations={(df.PayingPrice > df.BiddingPrice).sum()}"),
+              check("WARN coverage: more than one advertiser", df.Adid.nunique() > 1, f"advertisers={df.Adid.nunique()}")]
+    slot = df.AdSlotWidth.astype(str) + "x" + df.AdSlotHeight.astype(str)
+    params = {
+        "impressions": len(df), "advertisers": int(df.Adid.nunique()), "exchanges": int(df.AdExchange.nunique()),
+        "bid_cpm_fen_quantiles": df.BiddingPrice.quantile([.1, .5, .9]).to_dict(),
+        "paying_cpm_fen_quantiles": df.PayingPrice.quantile([.1, .25, .5, .75, .9]).to_dict(),
+        "paying_cpm_fen_mean": round(float(df.PayingPrice.mean()), 2),
+        "paying_over_bid_quantiles": r.quantile([.1, .25, .5, .75, .9]).round(3).to_dict(),
+        "paying_over_bid_mean": round(float(r.mean()), 3),
+        "paying_cpm_median_by_slot": df.groupby(slot).PayingPrice.median().to_dict(),
+        "paying_cpm_median_by_exchange": df.groupby("AdExchange").PayingPrice.median().to_dict(),
+        "clicks": int(df.IsClick.astype(bool).sum()),
+    }
+    notes = ["Second-price, 2013, one buyer platform: use for the SHAPE of clearing prices relative to bids, not 2026 levels.",
+             "No floor price in this sample: floors come from published studies (reserve-price experiments).",
+             "Gap between bid and paying price is the surplus a first-price auction (or a sell-side agent) can capture."]
+    return params, checks, notes
+
+
+def opentender_eu(root):
+    import tarfile
+    base = root / "raw/opentender_eu"
+    need = ["main", "awards", "tender_lots", "bids_statistics"]
+    if not all((base / f"2024/{n}.csv").exists() for n in need):
+        with tarfile.open(base / "2024.csv.tar.gz") as t:
+            t.extractall(base, members=[t.getmember(f"2024/{n}.csv") for n in need], filter="data")
+    main = pd.read_csv(base / "2024/main.csv", low_memory=False,
+                       usecols=["ocid", "date", "tender_mainProcurementCategory", "tender_procurementMethod"])
+    lots = pd.read_csv(base / "2024/tender_lots.csv", usecols=["id", "main_id", "value_amount", "value_currency"])
+    aw = pd.read_csv(base / "2024/awards.csv", usecols=["relatedLots", "main_id", "main_ocid", "value_amount", "value_currency"])
+    bs = pd.read_csv(base / "2024/bids_statistics.csv")
+    nb = bs[bs.measure.eq("electronicBids")].groupby(["main_id", "relatedLot"]).value.max().rename("bids").reset_index()
+    awl = aw.dropna(subset=["value_amount"]).groupby(["main_id", "relatedLots", "value_currency"]).value_amount.sum().reset_index()
+    j = (lots.rename(columns={"id": "lot", "value_amount": "estimate", "value_currency": "cur"})
+         .merge(awl.rename(columns={"relatedLots": "lot", "value_amount": "award", "value_currency": "cur"}), on=["main_id", "lot", "cur"])
+         .merge(nb.rename(columns={"relatedLot": "lot"}), on=["main_id", "lot"]))
+    j = j[(j.estimate > 0) & (j.award > 0) & (j.bids >= 1)]
+    j["ratio"] = j.award / j.estimate
+    j = j[j.ratio.between(0.2, 2.0)]  # drop unit errors (thousands vs units) before fitting
+    j["bins"] = pd.cut(j.bids, [0, 1, 2, 3, 4, 5, 7, 10, 1e9], labels=["1", "2", "3", "4", "5", "6-7", "8-10", "11+"])
+    by = j.groupby("bins", observed=True).ratio.agg(["median", "size"]).round(3)
+    slope = np.polyfit(np.log(j.bids.clip(upper=20)), np.log(j.ratio), 1)[0]
+    checks = [check("enough matched lots (estimate + award + bid count)", len(j) > 5000, f"lots={len(j)}"),
+              check("direction: more bids -> lower award/estimate", by["median"].iloc[-1] < by["median"].iloc[0],
+                    f"1 bid {by['median'].iloc[0]} vs 11+ bids {by['median'].iloc[-1]}"),
+              check("WARN single-bid share near ECA's 42% (2021)", abs((j.bids == 1).mean() - 0.42) < 0.15,
+                    f"single-bid share={(j.bids == 1).mean():.1%}")]
+    params = {
+        "notices": int(main.ocid.nunique()), "matched_lots": len(j), "currencies": j.cur.value_counts().head(5).to_dict(),
+        "award_over_estimate_median_by_bids": by["median"].to_dict(), "lots_by_bids": by["size"].to_dict(),
+        "single_bid_share": round(float((j.bids == 1).mean()), 3),
+        "elasticity_log_ratio_per_log_bids": round(float(slope), 4),
+        "category_mix": main.tender_mainProcurementCategory.value_counts(normalize=True).round(3).to_dict(),
+        "method_mix": main.tender_procurementMethod.value_counts(normalize=True).round(3).to_dict(),
+    }
+    notes = ["Calibration target for H3: the simulator must reproduce the sign and roughly the size of the bids -> price curve.",
+             "Bid count is the 'electronicBids' statistic, a proxy for all bids received.",
+             "Estimates are set by buyers and may be strategic; award/estimate is a discount proxy, not a true market price."]
+    return params, checks, notes
+
+
+DATASETS = {"opentender_eu": opentender_eu, "ipinyou": ipinyou, "online_retail_ii": online_retail_ii, "olist": olist, "dataco": dataco, "usaid_scms": usaid_scms}
 
 
 def write(name, params, checks, notes):
