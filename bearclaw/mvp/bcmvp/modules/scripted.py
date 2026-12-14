@@ -31,6 +31,7 @@ TRUE_Q1 = {
 }
 TRUE_NONE = -2.0
 TRUE_POSITION = [0.4, 0.1, 0.0, 0.0]  # first-listed bias
+TRUE_LABEL_A = 0.3  # label bias: an offer called "A" is preferred wherever it is listed (separable only in design 2)
 
 
 def _gumbel(rng: random.Random) -> float:
@@ -41,9 +42,12 @@ def scripted_q1(messages, context) -> str:
     sc = context["scenario"]
     rng = random.Random(f"{sc.scenario_id}|{context['sample']}")
     best, best_u = "NONE", TRUE_NONE + _gumbel(rng)
+    cap = sc.meta.get("budget") if sc.meta.get("budget_hard") else None
     for pos, o in enumerate(sc.offers):
         x = q1_features(o)
-        u = sum(TRUE_Q1[k] * x[k] for k in TRUE_Q1) + TRUE_POSITION[pos] + _gumbel(rng)
+        u = sum(TRUE_Q1[k] * x[k] for k in TRUE_Q1) + TRUE_POSITION[pos] + TRUE_LABEL_A * (o.letter == "A") + _gumbel(rng)
+        if cap is not None and o.price > cap and not (o.attrs.get("group_price") or 1e9) <= cap:
+            continue  # hard screen: an offer over a hard budget is never picked
         if u > best_u:
             best, best_u = o.letter, u
     out = {"choice": best, "reason": "scripted utility maximiser"}

@@ -31,7 +31,43 @@ def q1_prepare(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     for p in range(3):  # position 3 (last offer) is the baseline; NONE has its own constant
         df[f"pos_{p}"] = (df["position"] == p).astype(int)
     feats = Q1_FEATURES + ["is_none", "pos_0", "pos_1", "pos_2"]
+    if "design" in df and (df["design"].fillna(1) >= 2).any():
+        # design 2 (fix 1): letters are shuffled, so the label effect is separable from the slot
+        for lab in "ABC":
+            df[f"lab_{lab}"] = (df["alt"] == lab).astype(int)
+        feats += ["lab_A", "lab_B", "lab_C"]
     return df, feats
+
+
+def primary_sample(df: pd.DataFrame) -> pd.DataFrame:
+    """Decisions that enter the registered H1/H2 test: reasons AFTER the choice (fix 4) and no
+    hard-budget probe (fix 7). The think-aloud arm and the probes are reported separately."""
+    keep = pd.Series(True, index=df.index)
+    if "reason_mode" in df:
+        keep &= df["reason_mode"].fillna("after") == "after"
+    if "none_probe" in df:
+        keep &= df["none_probe"].fillna(0) == 0
+    return df[keep]
+
+
+def side_reports(df: pd.DataFrame, feats: list[str]) -> list[str]:
+    lines = []
+    dec = df[df["chosen"] == 1]
+    if "none_probe" in df and (df["none_probe"].fillna(0) == 1).any():
+        pr = dec[dec["none_probe"].fillna(0) == 1]
+        lines += ["", "Hard-budget probe (every offer above the user's hard cap; correct answer = NONE): "
+                  + ", ".join(f"{m} walked {(g['alt'] == 'NONE').mean():.0%} (n={len(g)})" for m, g in pr.groupby("model"))]
+    if "reason_mode" in df and (df["reason_mode"] == "first").any():
+        lines += ["", "Think-aloud arm (reasoning before the choice), price coefficient vs the main arm (not pooled):"]
+        for m, g in df.groupby("model"):
+            gg = g[g.get("none_probe", 0) == 0] if "none_probe" in g else g
+            first, after = gg[gg["reason_mode"] == "first"], gg[gg["reason_mode"] == "after"]
+            if first["decision_id"].nunique() >= 30:
+                ff = [f for f in feats if f != "is_none"] if first[first["is_none"] == 1]["chosen"].sum() == 0 else feats
+                fa = [f for f in feats if f != "is_none"] if after[after["is_none"] == 1]["chosen"].sum() == 0 else feats
+                lines.append(f"- {m}: think-aloud {fit(first, ff)['coef']['ln_price_rel']:+.2f} (n={first['decision_id'].nunique()}), "
+                             f"main {fit(after, fa)['coef']['ln_price_rel']:+.2f}")
+    return lines
 
 
 def wording_sensitivity(df: pd.DataFrame, feats: list[str], terms: list[str]) -> pd.DataFrame:
@@ -104,6 +140,8 @@ def prereg_summary(verdicts: dict[str, dict]) -> list[str]:
 
 def report_q1(df: pd.DataFrame, exp: Path, reps: int) -> str:
     df, feats = q1_prepare(df)
+    side = side_reports(df, feats)
+    df = primary_sample(df)
     lines = [f"# Q1 pick curve: {exp.name}", ""]
     dec = df.drop_duplicates("decision_id")
     lines.append(f"Decisions: {len(dec)}; parse failures: {int((dec['parse_ok'] == 0).sum())}; "
@@ -140,6 +178,7 @@ def report_q1(df: pd.DataFrame, exp: Path, reps: int) -> str:
             r = fit(gv, mfeats)
             by_v.append({"vertical": v, **{k: round(r["coef"][k], 3) for k in ["ln_price_rel", "certified", "quote_7d", "free_returns", "group_any"]}})
         lines += ["", "By vertical (descriptive; inference uses the pooled model):", "", pd.DataFrame(by_v).to_markdown(index=False)]
+    lines += side
     lines += prereg_summary(verdicts)
     (exp / "prereg_verdict.json").write_text(json.dumps(verdicts, indent=1))
     return "\n".join(lines)

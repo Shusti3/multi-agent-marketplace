@@ -47,6 +47,9 @@ class ModelSpec:
     price_out: float = 0.0
     concurrency: int = 16
     extra: dict[str, Any] = field(default_factory=dict)  # e.g. {"reasoning_effort": "low"}
+    rpm: float | None = None  # requests per minute cap (free tiers: e.g. 15); None = no cap
+    reasoning: str | None = None  # the reasoning setting this model runs with, stated in the config
+    # (design fix 3: confirmatory runs must pin it; the actual API parameter goes in `extra`)
 
 
 @dataclass
@@ -190,6 +193,8 @@ class LLMClient:
         self.timeout_s = timeout_s
         self.meters: dict[str, Meter] = {}
         self._sems: dict[str, asyncio.Semaphore] = {}
+        self._pace_locks: dict[str, asyncio.Lock] = {}
+        self._pace_next: dict[str, float] = {}
         self._https: list = []       # httpx clients, see HTTP_PER_CLIENT
         self._tls = None
         self._http_load: list[int] = []  # open requests per client
@@ -197,6 +202,19 @@ class LLMClient:
 
     def meter(self, name: str) -> Meter:
         return self.meters.setdefault(name, Meter())
+
+    async def _pace(self, spec: ModelSpec) -> None:
+        """Space request starts to respect spec.rpm (one lock per model; cache hits never wait)."""
+        if not spec.rpm:
+            return
+        lock = self._pace_locks.setdefault(spec.name, asyncio.Lock())
+        async with lock:
+            gap = 60.0 / spec.rpm
+            now = time.monotonic()
+            wait = self._pace_next.get(spec.name, now) - now
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._pace_next[spec.name] = max(now, self._pace_next.get(spec.name, now)) + gap
 
     def _sem(self, spec: ModelSpec) -> asyncio.Semaphore:
         if spec.name not in self._sems:
@@ -239,6 +257,7 @@ class LLMClient:
             self._record(spec, key, r, t0)
             return r
         async with self._sem(spec):
+            await self._pace(spec)
             r = await self._call_with_retries(spec, messages, sample, context or {})
         if r.error is None:
             self.cache.put(key, {**r.__dict__, "cached": False})

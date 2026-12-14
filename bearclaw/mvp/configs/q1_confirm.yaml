@@ -1,9 +1,11 @@
-# CONFIRMATORY run for PREREGISTRATION.md. Do not edit the design fields. Fill in the 4 models,
-# commit, and only then run. Prices are USD per 1M tokens (input, output): check current prices.
+# CONFIRMATORY run for PREREGISTRATION.md. Do not edit the design fields. Fill in the 4 models (each with
+# `reasoning:` stated and the API parameter in `extra`), commit, and only then run. Prices are USD per 1M tokens (input, output): check current prices.
 # Online:  python -m bcmvp.run configs/q1_confirm.yaml
 # Batch:   python -m bcmvp.batch export configs/q1_confirm.yaml   (then submit / fetch / ingest, then run)
 experiment: q1_confirm
 question: q1
+design: 2            # amended design (PREREGISTRATION.md, Amendments)
+confirmatory: true   # bcmvp.run checks: 4 models, 3+ providers, reasoning stated
 verticals: [supplements, pet_nutrition, phone_accessories]
 n_per_vertical: 400
 seed: 2026

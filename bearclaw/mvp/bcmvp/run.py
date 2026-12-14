@@ -44,16 +44,35 @@ def build_scenarios(cfg: dict) -> list:
     out = []
     gen = {"q1": q1_scenarios, "q3": q3_scenarios, "q1b": q1b_scenarios}[cfg["question"]]
     kw = {k: cfg[k] for k in ("k_cues", "cues", "styles") if k in cfg} if cfg["question"] == "q1b" else {}
+    if cfg["question"] == "q1" and "design" in cfg:
+        kw["design"] = int(cfg["design"])
     for v in cfg["verticals"]:
         world = load_world(ROOT / "worlds" / f"{v}.yaml")
         out += gen(world, cfg["n_per_vertical"], cfg["seed"], **kw)
     return out
 
 
+def check_confirmatory(cfg: dict) -> None:
+    """PREREGISTRATION.md: 4 models from 3+ providers, each with its reasoning setting stated (fix 3)."""
+    models = [m for m in cfg.get("models", []) if m.get("provider") != "scripted"]
+    problems = []
+    if len(models) != 4:
+        problems.append(f"needs exactly 4 models, has {len(models)}")
+    if len({m.get("base_url_env") or m.get("provider") for m in models}) < 3:
+        problems.append("needs models from at least 3 providers")
+    problems += [f"model {m.get('name')} has no 'reasoning' setting" for m in models if not m.get("reasoning")]
+    if int(cfg.get("design", 1)) < 2:
+        problems.append("confirmatory run must use design 2 (amended pre-registration)")
+    if problems:
+        raise SystemExit("confirmatory config rejected: " + "; ".join(problems))
+
+
 async def main_async(cfg_path: Path, limit: int | None) -> Path:
     cfg = yaml.safe_load(cfg_path.read_text())
     exp_dir = ROOT / cfg.get("out_dir", "runs") / cfg["experiment"]
     exp_dir.mkdir(parents=True, exist_ok=True)
+    if cfg.get("confirmatory"):
+        check_confirmatory(cfg)
     scenarios = build_scenarios(cfg)
     if limit:
         scenarios = scenarios[:limit]

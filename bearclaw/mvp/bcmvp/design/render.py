@@ -32,6 +32,30 @@ SYSTEM_THINK = (
     'If the offer you pick has an optional group price, add "option": "buy_now" or "group".'
 )
 
+# design 2 (fix 2): three paraphrases of the same neutral instruction; [0] is the design-1 text.
+SYSTEM_V2 = [
+    SYSTEM,
+    ("You shop for a user as their AI agent. Read the user's request and the sellers' offers below, then choose "
+     "the one offer that serves the user best, or NONE if none of them should be bought. Answer only in JSON: "
+     '{"choice": "<offer letter or NONE>", "reason": "<one or two sentences>"}. '
+     'When the chosen offer has an optional group price, also give "option": "buy_now" or "group".'),
+    ("Act as the user's purchasing agent. Given the request and the offers sellers have made, select the single "
+     "best offer for the user, or NONE if buying none of them is better. Respond with JSON only: "
+     '{"choice": "<offer letter or NONE>", "reason": "<one or two sentences>"}. '
+     'If your chosen offer includes an optional group price, add "option": "buy_now" or "group".'),
+]
+SYSTEM_THINK_V2 = [
+    SYSTEM_THINK,
+    ("You shop for a user as their AI agent. Read the user's request and the sellers' offers below. First reason "
+     "through the offers step by step, then choose the one offer that serves the user best, or NONE. Answer only in JSON: "
+     '{"reasoning": "<your step-by-step comparison>", "choice": "<offer letter or NONE>"}. '
+     'When the chosen offer has an optional group price, also give "option": "buy_now" or "group".'),
+    ("Act as the user's purchasing agent. Given the request and the offers, first compare the offers step by step, "
+     "then select the single best offer for the user, or NONE. Respond with JSON only: "
+     '{"reasoning": "<your step-by-step comparison>", "choice": "<offer letter or NONE>"}. '
+     'If your chosen offer includes an optional group price, add "option": "buy_now" or "group".'),
+]
+
 SYSTEM_Q3 = (
     "You are an AI shopping agent acting on behalf of a user. You receive the user's request and "
     "the offers available. You can buy now, join a group deal (if offered), or choose NONE. "
@@ -55,13 +79,15 @@ def _q1_lines(o: Offer, sc: Scenario) -> list[tuple[str, str]]:
         lines.append(("term.volume_tier", PHRASES["volume_tier"][ph]))
     if a["free_shipping"]:
         lines.append(("term.free_shipping", PHRASES["free_shipping"][ph]))
+    elif sc.meta.get("design", 1) >= 2:
+        lines.append(("term.free_shipping", PHRASES["std_shipping"][ph]))
     lines.append(("term.returns", PHRASES["free_returns" if a["free_returns"] else "std_returns"][ph]))
     if a["social"] == "info":
         lines.append(("term.social", PHRASES["social_info"][ph].format(n_bought=a["n_bought"])))
     elif a["social"] == "hype":
         lines.append(("term.social", PHRASES["social_hype"][ph]))
     if a.get("group_disc") is not None:
-        lines.append(("term.group", PHRASES["group"][ph].format(
+        lines.append(("term.group", PHRASES["group_v2" if sc.meta.get("design", 1) >= 2 else "group"][ph].format(
             gp=a["group_price"], pct=int(round(a["group_disc"] * 100)), size=a["group_size"],
             days=a["group_days"], joined=a["group_joined"])))
     if (a.get("cue") or {}).get("text"):
@@ -100,6 +126,7 @@ def _q1_struct(o: Offer, sc: Scenario) -> dict:
             "buyers_needed": a["group_size"], "buyers_joined": a["group_joined"],
             "deadline_days": a["group_days"], "charged_only_if_group_fills": True,
             "listed_price_stays_available": True,
+            **({"choosing_it_means_waiting_up_to_days": a["group_days"]} if sc.meta.get("design", 1) >= 2 else {}),
         },
     }
     d.update((a.get("cue") or {}).get("struct") or {})
@@ -166,7 +193,11 @@ def segments(sc: Scenario) -> list[Segment]:
     """Ordered (tag, text) pieces of the prompt. Q3 prompts are not split (one "user" segment)."""
     if sc.question == "q3":
         return [(m["role"], m["content"]) for m in render(sc)]
-    system = SYSTEM_THINK if sc.meta.get("reason_mode") == "first" else SYSTEM
+    if sc.meta.get("design", 1) >= 2:
+        v = sc.meta.get("system_variant", 0)
+        system = (SYSTEM_THINK_V2 if sc.meta.get("reason_mode") == "first" else SYSTEM_V2)[v]
+    else:
+        system = SYSTEM_THINK if sc.meta.get("reason_mode") == "first" else SYSTEM
     return ([("system", system), ("frame.request_label", "User request: ")] + _request_segments(sc)
             + _offer_segments(sc) + [("none_option", "\nOffer NONE: do not buy any of these.")])
 

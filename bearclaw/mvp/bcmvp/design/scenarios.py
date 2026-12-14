@@ -66,6 +66,24 @@ PHRASES: dict[str, list[str]] = {
         "Purchased {n_bought:,} times in the last 30 days.",
         "{n_bought:,} orders in the past month.",
     ],
+    # design 2 (fix 5): text offers state the shipping cost when it is not free, as the JSON offers do
+    "std_shipping": [
+        "Shipping calculated at checkout.",
+        "Shipping cost added at checkout.",
+        "Shipping is charged at checkout.",
+    ],
+    # design 2 (fix 6): the group option says what choosing it means (wait, then pay or not)
+    "group_v2": [
+        "Optional group price: ${gp:.2f} ({pct}% off). Choosing it means waiting up to {days} days for {size} buyers "
+        "to join ({joined} so far). If the group fills you pay ${gp:.2f}; if not, nothing is charged and you can still "
+        "buy at the listed price then.",
+        "Group deal: ${gp:.2f} instead ({pct}% lower) if {size} buyers commit within {days} days ({joined} committed). "
+        "Picking it means you wait: if the group fills, you are charged ${gp:.2f}; if it does not, there is no charge "
+        "and the listed price is still available after the deadline.",
+        "Join-to-save: {pct}% off (${gp:.2f}) when {size} buyers sign up within {days} days; {joined} signed up. "
+        "Joining means waiting until the deadline: charged ${gp:.2f} only if it fills, otherwise nothing is charged "
+        "and you can buy at the listed price afterwards.",
+    ],
     "group": [
         "Optional group price: ${gp:.2f} ({pct}% off) if {size} buyers join within {days} days ({joined} joined so far). "
         "You are charged only if the group fills; otherwise the listed price stays available.",
@@ -140,10 +158,24 @@ def buyer_request(world: dict, product: dict, rng: random.Random) -> tuple[str, 
                   "budget": budget, "timing": timing}
 
 
+NONE_PROBE_SHARE = 0.10  # design 2 (fix 7): share of scenarios whose hard budget is below every offer
+SYSTEM_VARIANTS = 3      # design 2 (fix 2): paraphrases of the buyer-agent instruction
+
+
 def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4, think_aloud_share: float = 0.1,
-                 stream: str = "q1") -> list[Scenario]:
+                 stream: str = "q1", design: int = 1) -> list[Scenario]:
     """stream names the seed stream and the id prefix. "q1" is the pre-registered design (frozen by
-    tests/test_q1_frozen.py); q1b draws its base scenarios from the same generator under stream "q1b"."""
+    tests/test_q1_frozen.py); q1b draws its base scenarios from the same generator under stream "q1b".
+
+    design=1 is the design as first registered (2026-12-14, commit 636c9b0). design=2 adds the
+    amendments registered before the first paid call (PREREGISTRATION.md, "Amendments"). Every
+    design-2 draw comes from its OWN random streams, so design 1 stays byte-identical:
+      fix 1  offer letters are shuffled per scenario, so label "A" is not always the first slot
+      fix 2  the buyer-agent instruction has 3 paraphrases (meta system_variant)
+      fix 5  text offers state "shipping calculated at checkout" when shipping is not free
+      fix 6  the group option says that choosing it means waiting
+      fix 7  ~10% of scenarios carry a hard budget below every price (meta none_probe = 1)
+    (fixes 3 and 4 are in the config and the analysis.)"""
     rng = random.Random(f"{stream}|{world['vertical']}|{seed}")
     total = n * n_offers
     cols = {
@@ -181,6 +213,20 @@ def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4, think_aloud_
                     "group_price": round(price * (1 - a["group_disc"]), 2),
                 })
             offers.append(Offer(LETTERS[j], brands[j], product["name"], price, product["base_price"], a))
+        extra_meta: dict[str, Any] = {}
+        if design >= 2:
+            r2 = random.Random(f"v2|{stream}|{world['vertical']}|{seed}|{i}")
+            labels = r2.sample(list(LETTERS[:n_offers]), n_offers)
+            for o, lab in zip(offers, labels):
+                o.letter = lab
+            extra_meta["design"] = 2
+            extra_meta["system_variant"] = r2.randrange(SYSTEM_VARIANTS)
+            extra_meta["none_probe"] = int(r2.random() < NONE_PROBE_SHARE)
+            if extra_meta["none_probe"]:
+                cap = math.floor(product["base_price"] * 0.65)  # every price >= 0.85 x base, every group price >= 0.68 x base
+                new_c = f"Do not spend more than ${cap}; if nothing fits, buy nothing."
+                request = request.replace(rmeta["constraint"], new_c, 1)
+                rmeta = {**rmeta, "constraint": new_c, "budget": cap, "budget_hard": 1}
         out.append(
             Scenario(
                 scenario_id=f"{stream}-{world['vertical']}-{seed}-{i:04d}",
@@ -196,6 +242,7 @@ def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4, think_aloud_
                     "certification_label": world["certification_label"],
                     # think-aloud arm: ~10% of scenarios ask for reasoning BEFORE the choice
                     "reason_mode": "first" if random.Random(f"reason|{world['vertical']}|{seed}|{i}").random() < think_aloud_share else "after",
+                    **extra_meta,
                 },
             )
         )

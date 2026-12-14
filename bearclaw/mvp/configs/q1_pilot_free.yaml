@@ -1,0 +1,17 @@
+# EXPLORATORY pilot sized for free quotas (never pooled into the confirmatory data).
+# Gemini free tier: about 15 requests/minute and a few hundred a day per model; Qwen runs locally (Ollama).
+# On the Mac: source ~/BearClaw/marketplace-battle-test/.env (GEMINI_API_KEY), then
+#   export GEMINI_OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+#   export OLLAMA_OPENAI_URL=http://localhost:11435/v1   (the no-think proxy; 11434 = plain Ollama)
+experiment: q1_pilot_free
+question: q1
+design: 2
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 50       # 150 decisions per model
+seed: 11
+samples: 1
+models:
+  - {name: gemini-flash-lite, provider: openai, model: gemini-3.1-flash-lite, base_url_env: GEMINI_OPENAI_BASE_URL,
+     api_key_env: GEMINI_API_KEY, concurrency: 2, rpm: 12, reasoning: "provider default"}
+  - {name: qwen3-8b-local, provider: openai, model: "qwen3:8b", base_url_env: OLLAMA_OPENAI_URL,
+     api_key_env: OLLAMA_KEY, concurrency: 2, reasoning: "off (no-think proxy)"}

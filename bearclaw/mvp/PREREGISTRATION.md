@@ -25,7 +25,7 @@ Not in H1 on purpose: free shipping (the prompt hides the shipping cost, so it i
 disguise; reported, not counted), certification, rating and reviews (not overnight levers; they are
 the benchmark the terms are compared with), hype badge (expected to do nothing or harm).
 
-## Design (confirmatory run: `configs/q1_confirm.yaml`)
+## Design (confirmatory run: `configs/q1_confirm.yaml`, design 2 after the amendments below)
 
 - Unit of analysis: the scenario (one buyer request + 4 offers + NONE). 400 scenarios per vertical,
   3 verticals (sports supplements, specialty pet nutrition, phone accessories) = 1,200 scenarios,
@@ -88,6 +88,33 @@ one hierarchical model with vertical and model as levels.
 A lab pick is not a sale: real agents see catalog feeds, not seller messages, and may never show a
 group price. The run does not show that groups fill (Q4), that humans approve what the agent picked
 (Q5), that sellers pay (Q6), or what happens when every seller uses the bot (equilibrium layer).
+
+## Amendments registered before the first paid call (2026-12-14, approved by Afek)
+
+No real-model data existed when these were made (only scripted dry runs), so they are amendments,
+not deviations. The confirmatory run uses `design: 2`; its prompts are pinned by
+`tests/test_q1_frozen_v2.py`. Design 1 stays reproducible and pinned by `tests/test_q1_frozen.py`.
+
+1. **Label and slot separated.** In design 1 the first offer was always "A", so a label bias and a
+   position bias were one number (in a scripted check with a true position effect of 0.40 and a true
+   "A" effect of 0.30, design 1 estimated 0.69 for the first slot; design 2 estimated 0.35 and 0.29).
+   Letters are now shuffled per scenario and the model adds `lab_A`, `lab_B`, `lab_C`.
+2. **Three paraphrases of the buyer-agent instruction**, balanced (`system_variant`), so a result is
+   not an artifact of one wording. Reported by variant as a secondary analysis.
+3. **Reasoning setting pinned.** Each confirmatory model states its reasoning setting in the config
+   (`reasoning`, with the API parameter in `extra`); `bcmvp.run` rejects a confirmatory config
+   without it, with other than 4 models, or with fewer than 3 providers.
+4. **Think-aloud arm analysed separately.** Asking for reasoning before the choice can change the
+   choice, so the 10% think-aloud scenarios are excluded from the H1/H2 model and compared on their own.
+5. **Shipping stated in text offers.** Design 1 said "calculated at checkout" only in the JSON format,
+   so free shipping was confounded with format. Text offers now say it too.
+6. **Group option states the wait.** The group line now says that choosing it means waiting up to the
+   deadline, paying the group price only if it fills, and otherwise no charge.
+7. **Walk-away probe.** About 10% of scenarios carry a hard budget below every listed and group price
+   (correct answer NONE). They are excluded from the H1/H2 model and reported as a walk-away rate,
+   because in design 1 the outside option was almost never chosen and could not be measured.
+
+Hypotheses, thresholds, sample size, models rule and stopping rule are unchanged.
 
 ## Deviations
 

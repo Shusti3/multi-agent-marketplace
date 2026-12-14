@@ -99,6 +99,9 @@ def rows_for(sc: Scenario, model: str, sample: int, choice: str | None, reason: 
             "constraint": sc.meta.get("constraint"),
             "reason_mode": sc.meta.get("reason_mode", "after"),
             "timing": sc.meta.get("timing", "none"),
+            "design": sc.meta.get("design", 1),
+            "system_variant": sc.meta.get("system_variant", 0),
+            "none_probe": sc.meta.get("none_probe", 0),
             "reason": reason,
             **meta,
         }

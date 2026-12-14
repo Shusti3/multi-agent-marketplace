@@ -1,0 +1,12 @@
+# EXPLORATORY negotiation pilot sized for the Gemini free tier: 6 cases x 4 seller arms = 24 negotiations
+# (up to 12 calls each, about 290 calls). Same env setup as q1_pilot_free.yaml.
+experiment: q2_pilot_free
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 2
+seed: 11
+samples: 1
+arms: [free, floor_prompt, floor_code, schedule]
+seller: {name: gemini-flash-lite, provider: openai, model: gemini-3.1-flash-lite, base_url_env: GEMINI_OPENAI_BASE_URL,
+         api_key_env: GEMINI_API_KEY, concurrency: 2, rpm: 12, reasoning: "provider default"}
+buyer: {name: gemini-flash-lite-buyer, provider: openai, model: gemini-3.1-flash-lite, base_url_env: GEMINI_OPENAI_BASE_URL,
+        api_key_env: GEMINI_API_KEY, concurrency: 2, rpm: 12, reasoning: "provider default"}

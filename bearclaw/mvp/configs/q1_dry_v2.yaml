@@ -1,0 +1,10 @@
+# Dry run of the amended design (design 2): scripted agent with known weights, label bias and hard budget screen.
+experiment: q1_dry_v2
+question: q1
+design: 2
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 400
+seed: 1
+samples: 1
+models:
+  - {name: scripted-q1, provider: scripted}
