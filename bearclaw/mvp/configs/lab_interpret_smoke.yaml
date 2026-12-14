@@ -1,0 +1,18 @@
+# Interpretability smoke run, no network: three scripted stand-in "models" on the 2026 consumer profile.
+# python -m bcmvp.lab run configs/lab_interpret_smoke.yaml && python -m bcmvp.lab interpret runs/lab/lab_interpret_smoke
+run: lab_interpret_smoke
+profile: profiles/b2c_parcel_2026.yaml
+n_scenarios: 1500
+seed: 7
+samples: 2                               # the say-do gap needs the repeat rate of a second call
+primary: {module: choice, term: free_returns}
+models:
+  - {name: scripted, provider: scripted}
+  - {name: scripted-think, provider: scripted, extra: {scripted: {noise: 0.15}}}                       # same tastes, steadier ("more reasoning")
+  - {name: scripted-other, provider: scripted, extra: {scripted: {scale: {ln_price: 0.4, free_returns: 2.0}, switch_bias: 0.10}}}   # other tastes, over-promises
+reason_share: 0.15
+rich_share: 1.0
+challenge: {share: 0.6, kinds: [price_up, drop_line]}    # the two twin kinds the readings use
+interpret:
+  dial: [scripted, scripted-think]
+  loss_split: {hint_noise: 0.4}

@@ -71,6 +71,11 @@ def cmd_survival(a: argparse.Namespace) -> None:
     print((root / "survival.md").read_text())
 
 
+def cmd_interpret(a: argparse.Namespace) -> None:
+    from . import interpret
+    print(interpret.write(a.run_dir)["markdown"])
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -101,6 +106,9 @@ def main() -> None:
     r.add_argument("config")
     r.add_argument("--reps", type=int, default=100)
     r.set_defaults(fn=cmd_survival)
+    r = sub.add_parser("interpret", help="eight readings of how the buyer agents of a run decide (writes interpret.md)")
+    r.add_argument("run_dir")
+    r.set_defaults(fn=cmd_interpret)
     a = p.parse_args()
     a.fn(a)
 

@@ -104,16 +104,20 @@ class ScriptedBuyer:
     """
 
     def __init__(self, profile: Profile, noise: float | None = None, second_noise: float = 0.0,
-                 override: dict[str, dict] | None = None) -> None:
+                 override: dict[str, dict] | None = None, scale: dict[str, float] | None = None,
+                 switch_bias: float = 0.0) -> None:
         self.profile = profile
         self.noise = float(profile.truth.get("noise", 1.0)) if noise is None else noise
         if noise is None and profile.capabilities["buyer_engine"] == "decision_model":
             self.noise *= float(profile.truth.get("engine", {}).get("noise_scale", 0.3))   # far more repeatable than an LLM
         self.second_noise = second_noise
         self.override = override or {}      # buyer type -> weights that replace the profile's (to simulate drift)
+        self.scale = scale or {}            # feature -> factor on its weight (a different "model" with other tastes)
+        self.switch_bias = switch_bias      # stated switch price is inflated by this share (a buyer that over-promises)
 
     def weights(self, sc: LabScenario) -> dict[str, float]:
-        return self.override.get(sc.buyer_type) or self.profile.type_weights(sc.buyer_type, sc.intent)
+        w = self.override.get(sc.buyer_type) or self.profile.type_weights(sc.buyer_type, sc.intent)
+        return {k: v * self.scale.get(k, 1.0) for k, v in w.items()} if self.scale else w
 
     def systematic(self, sc: LabScenario, revealed: tuple = ()) -> dict[str, float]:
         """Utility before noise: offer content plus presentation effects."""
@@ -203,7 +207,7 @@ class ScriptedBuyer:
         out = {"choice": first, "second": second, "switch_price": None}
         if first != "NONE":       # price at which u(first) falls to u(second): p * exp((u1 - u2) / -b_price)
             gap = (u[first] - u[second]) / -self.weights(sc)[PRICE]
-            out["switch_price"] = round(sc.offer(first).price * math.exp(gap), 2)
+            out["switch_price"] = round(sc.offer(first).price * math.exp(gap) * (1 + self.switch_bias), 2)
         if sc.meta.get("ask_reason"):
             out["reason"] = self.reason(sc, first, second)
         return out

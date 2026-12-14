@@ -29,6 +29,7 @@ Each step was added on top of the previous one, with its own tests and its own c
 | 6 | Seller in four arms (LLM free, LLM with floor, learner, learner + LLM menu pick), adversarial buyers, share of possible profit | `lab/seller.py` | `tests/test_lab_seller.py` |
 | 7 | Belief box: read the buyer from the request (Bayes over buyer type x intent), offer for the believed mix, ask one clarifying question when it pays, highlight an unmentioned benefit | `lab/belief.py` | `tests/test_lab_belief.py` |
 | 8 | Market profiles: B2B and 2030 as profile files (hard buyer rules, buyer engines, one counter with a control group), lever survival table | `profiles/*.yaml`, `lab/profile.py` (policy), `buyers.py`, `run.py` (counter flow), `estimate.py`, `survival.py` | `tests/test_lab_profiles.py` |
+| 9 | Interpretability report: eight readings of how a buyer agent decides (line attribution, margin of defeat, say-do gap, talk vs weight, loss split, transfer, screening rules, reasoning dial) | `lab/interpret.py` | `tests/test_lab_interpret.py` |
 
 ## How to run
 
@@ -43,6 +44,8 @@ python -m bcmvp.lab fees profiles/b2c_parcel_2026.yaml     # what a channel comm
 python -m bcmvp.lab sellers configs/lab_sellers_smoke.yaml # the four seller arms, neutral and under pressure
 python -m bcmvp.lab belief profiles/b2c_parcel_2026.yaml --noise 0.4   # one-size offer vs reading the buyer vs asking
 python -m bcmvp.lab survival configs/lab_survival_smoke.yaml   # one experiment on all four market profiles, lined up
+python -m bcmvp.lab run configs/lab_interpret_smoke.yaml       # a run with the twins the readings need ...
+python -m bcmvp.lab interpret runs/lab/lab_interpret_smoke     # ... then the eight readings (writes interpret.md)
 ```
 
 A real-model run uses the same config with real entries under `models:` (same fields as the locked
@@ -545,6 +548,90 @@ uncountered decisions may differ in ways the offers do not explain; the report s
 were countered so this can be checked. Only one counter and a fixed seller rule: multi-round
 negotiation stays in the locked experiment's `modules/negotiate.py` and is not part of the lab.
 
+## Step 9. Interpretability report
+
+**What it is.** Eight readings of HOW a buyer agent decides, each phrased as something a seller can
+act on (`lab/interpret.py`, `python -m bcmvp.lab interpret runs/lab/<run>`, output `interpret.md`).
+None of them takes the model's own explanation as the truth. Each is built from choices: what the
+model did, what it did on a twin, or what a fitted choice model implies.
+
+| # | Reading | Question a seller asks | What it prints | Needs |
+|---|---|---|---|---|
+| 1 | Line attribution | What is this one line of my offer worth? | change in pick share when the line is hidden, next to what the fitted model predicts | `drop_line` twins |
+| 2 | Margin of defeat | When I lost: by how much, on what, could price fix it? | per lost offer the price cut that would have levelled it; share lost by chance, within 3% / 5%, below cost; top causes | any run |
+| 3 | Say-do gap | Can I price up to the limit the agent states? | share that SAID it would stay at +5/10/20% vs share that DID | `price_up` twins, rich replies |
+| 4 | Talk vs weight | Does the agent talk about what actually moves it? | per field: share of reasons vs share of pull; flags "talked up" and "silent mover" | reasons (15% of calls) |
+| 5 | Loss split | Of the profit I miss, how much is not knowing the buyer? | five lines that add to 100%: one-size offer, reading the request, one question, still unknown, imperfect picture | belief box (step 7) |
+| 6 | Transfer matrix | Does one offer policy serve every agent? | weights learned from model A scored on model B (100% = as good as B's own) | 2+ models |
+| 7 | Screening rules | Which terms get me filtered out whatever my price? | levels that are almost never bought even as the cheapest offer | any run |
+| 8 | Reasoning dial | Does more "thinking" change what the agent buys? | sharpness ratio, taste shifts in % of price, flip rate, cost, tokens, latency | 2 settings of one model |
+
+Readings 2, 4, 6 and 7 cost no extra calls. 1 and 3 use twins the run already carries. 8 needs the
+same model twice (config `interpret: {dial: [low, high]}`); 5 uses the profile's scripted buyers
+(config `interpret: {loss_split: {hint_noise: 0.4}}`) until a real panel supplies the weights.
+A reading whose inputs are missing is printed as "Not available" with the config line that adds it.
+
+**How each one works.**
+- *Line attribution*: `drop_line` twins hide one benefit line of one offer. Observed = twin minus
+  base pick share of that offer, bootstrap interval over pairs. Implied = the fitted logit's
+  prediction for setting the field to its base level. A field with implied pull but no observed
+  drop is being inferred from somewhere else (or the line is not read where it sits).
+- *Margin of defeat*: with fitted weights, the utility gap between winner and loser is converted to
+  the one unit a seller controls: `cut = 1 - exp(gap / price weight)`. A loser that was at least as
+  good on paper lost "by chance" (cut 0). The cause is the field with the largest utility deficit.
+  `below_cost` uses the profile's cost model on the price after the cut.
+- *Say-do gap*: the stated switch price (step 2) against behaviour on the `price_up` twin. See the
+  self-correction below for why both sides are taken over all calls.
+- *Talk vs weight*: attention share from the reason audit (step 2) against
+  `|weight| x spread of the field`, both normalised over the offer fields.
+- *Loss split*: the belief box's four policies (step 7) rearranged into a waterfall.
+- *Transfer*: scenarios are split in two halves by id; weights fitted on half 1 of A are scored on
+  half 2 of B. `score = (loglik A->B - blind guess) / (loglik B->B - blind guess)`.
+- *Screening rules*: for every level of every field, the pick rate of offers that carry it WHEN
+  THEY ARE THE CHEAPEST offer shown. A screen = the 95% upper bound of that rate is under a quarter
+  of the usual rate of a cheapest offer. It reads hard rules off behaviour without being told them.
+- *Reasoning dial*: separates **sharpness** (ratio of the price weights: how consistently the model
+  follows its tastes) from **tastes** (price equivalents per field, bootstrap difference with a
+  Bonferroni correction).
+
+**Scripted stand-in models.** A scripted model entry may now carry
+`extra: {scripted: {noise, scale: {feature: factor}, switch_bias}}`, which makes it a different
+"model": steadier, with other tastes, or stating price limits that are too high
+(`run.scripted_agents`). The smoke config uses three: `scripted`, `scripted-think` (same tastes,
+half the noise), `scripted-other` (price matters 0.4x, free returns 2x, states limits 10% too high).
+
+**Smoke run** (`configs/lab_interpret_smoke.yaml`, 1,500 scenarios x 2 calls x 3 stand-in models,
+60% of scenarios with a `price_up` or `drop_line` twin). Planted behaviour read back, not a finding:
+
+| Reading | `scripted` | `scripted-other` (planted: other tastes, over-promises) |
+|---|---|---|
+| 1. free-returns line hidden | -11 points of pick share (model implied -13) | -28 points (implied -26) |
+| 2. lost offers within a 3% price cut | 24%; 15% lost by chance; typical real loss needs an 11% cut | 23%; typical loss needs 19%; 6% not winnable above cost |
+| 2. lost mostly on | price 61%, delivery 19%, returns 15% | returns 46%, delivery 27%, price 17% |
+| 3. say vs do, all price rises | 38% vs 38%, gap +0 [-5, +5]: consistent | 92% vs 67%, gap +25 [+18, +32]: says more than it does |
+| 6. its weights predict the other | 77% | 76% |
+| 7. screens | none | none |
+
+Reading 5 (40% of requests unclear): one-size offer 86.6%, reading the request +3.6, one question
++1.3, still lost to not knowing the buyer 8.0, imperfect picture 0.5. Reading 8 (`scripted` vs
+`scripted-think`): 1.3x sharper, no field worth a different amount, same prompt twice disagrees 28%
+vs 15%.
+
+**Checks against a known answer** (in `selfcheck`, 17 checks in total now):
+- `margin_of_defeat`: the estimated cut is within 1.0 point of the cut computed from the planted
+  weights; and causally, after giving 753 losers exactly that cut and running the buyers again, the
+  former loser wins 52% of the head-to-heads (50% = level).
+- `say_do_gap`: honest buyer, gap -0.8 points, interval covers 0; a buyer that states limits 12% too
+  high is caught (+47 points).
+- `transfer`: same tastes with noisier answers 99%; other tastes 78% and 72%.
+- `screening_rules`: on the B2B profile the detector returns exactly the two hard rules (payment on
+  delivery, 28-day lead time) from choices alone; on the consumer profile it returns nothing.
+
+**Not known yet.** All of it on scripted buyers. With real models: reading 3 depends on the model
+answering the switch-price question at all (the report of step 2 prints the answer rate); reading 4
+depends on keyword matching of reasons (read the flagged rows before quoting a rate); reading 6
+mixes tastes and sharpness in one score; reading 5 needs per-buyer-type weights from a real panel.
+
 ## Self-corrections during the build
 
 Things that were wrong or weak in the first version of a step and were fixed while building.
@@ -609,3 +696,16 @@ Things that were wrong or weak in the first version of a step and were fixed whi
 13. **A field the buyer's policy needs must not be "on request" (step 8).** A rule-bound buyer that
     cannot see payment terms cannot apply "net 30 or longer". The B2B profiles keep policy fields
     always visible and a test pins it.
+14. **The first say-do estimator made an honest buyer look dishonest (step 9).** First version: take
+    base calls that picked offer T, and compare "said it would stay" with "did pick T on the twin".
+    An honest scripted buyer came out as over-promising, because some of those calls picked T by
+    chance and a fresh call does not repeat chance. Dividing by the repeat rate over-corrected: the
+    honest buyer then "did more than it said" (-5 to -12 points). Both sides are now shares over ALL
+    calls of the pair with one common denominator; the honest buyer shows -0.8 points.
+15. **Comparing raw weights across reasoning settings flagged everything (step 9).** A steadier model
+    has larger weights on every field without wanting anything different, so the first dial said
+    "price, returns, delivery, volume, social proof all differ". The dial now reports sharpness as
+    one number and compares tastes in % of price: no field differs, which is the planted truth.
+16. **The transfer check compared a model with itself (step 9).** Two scripted buyers with the same
+    tastes draw the same randomness, so "same tastes transfer at 100%" was true by construction. The
+    check now uses a noisier copy (99%).

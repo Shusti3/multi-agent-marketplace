@@ -188,8 +188,16 @@ def model_specs(cfg_models: list[dict], profile: Profile | None = None) -> list[
 
 
 def scripted_agents(profile: Profile, models: list[ModelSpec]) -> dict[str, Any]:
-    """A scripted buyer for every model with provider "scripted" (name is free; all share the truth)."""
-    return {m.name: ScriptedBuyer(profile) for m in models if m.provider == "scripted"}
+    """A scripted buyer for every model with provider "scripted" (name is free). All share the profile's
+    truth unless the model entry carries `extra: {scripted: {noise, scale: {feature: factor},
+    switch_bias}}`, which makes it a different stand-in "model" (noisier, other tastes, over-promising)."""
+    out = {}
+    for m in models:
+        if m.provider == "scripted":
+            k = dict(m.extra.get("scripted") or {})
+            scale = {("ln_price_rel" if f == "ln_price" else f): v for f, v in (k.get("scale") or {}).items()}
+            out[m.name] = ScriptedBuyer(profile, noise=k.get("noise"), scale=scale, switch_bias=float(k.get("switch_bias", 0.0)))
+    return out
 
 
 def load_run(run_dir: str | Path) -> tuple[Profile, list[LabScenario], list[dict], dict]:

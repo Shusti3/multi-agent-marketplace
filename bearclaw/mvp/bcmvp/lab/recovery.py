@@ -448,6 +448,95 @@ def check_counters() -> dict:
             "yes_gain": float(est["yes_gain"]), "yes_gain_truth": truth}
 
 
+@recovery("margin_of_defeat")
+def check_defeat() -> dict:
+    """The price cut a lost offer needed. Known answer 1: the same cut computed from the planted
+    weights. Known answer 2 (causal): give the loser exactly that cut and run the buyers again; an
+    offer that is level with the winner must then win about as often as the winner does."""
+    from . import interpret
+    from .buyers import ScriptedBuyer
+    from .scenario import with_price
+    p = load_profile(B2C)
+    sc = one_type(p, 1200, seed=31)
+    ds = simulate(p, sc)
+    coef, _ = interpret.fit_model(p, sc, ds, "scripted")
+    got = interpret.margin_of_defeat(p, sc, ds, "scripted", coef)
+    true = p.true_coef("risk_averse", "hot")
+    by_id = {s.scenario_id: s for s in sc}
+    err, again, pairs = [], [], {}
+    for _, r in got["rows"].iterrows():
+        s0 = by_id[r["scenario_id"]]
+        u = interpret.utility_hat(p, true, s0)
+        lose, win = (next(o for o in s0.offers if o.seller == r[k]) for k in ("loser", "winner"))
+        gap = u[win.letter] - u[lose.letter]
+        err.append(abs(r["cut"] - (0.0 if gap <= 0 else 1 - np.exp(gap / true[PRICE]))))
+        if 0.02 < r["cut"] < 0.15 and r["scenario_id"] not in pairs:
+            t = with_price(s0, lose.letter, lose.price * (1 - r["cut"]))
+            t.scenario_id = f"{s0.scenario_id}~cut"                       # a new id = fresh randomness
+            again.append(t)
+            pairs[r["scenario_id"]] = (lose.seller, win.seller)
+    wins = {"loser": 0, "winner": 0}
+    buyer = ScriptedBuyer(p)
+    for t in again:
+        lose, win = pairs[t.twin_of or t.scenario_id.split("~")[0]]
+        for k in range(4):
+            c = buyer.decide(t, k)["choice"]
+            if c != "NONE":
+                wins["loser"] += t.offer(c).seller == lose
+                wins["winner"] += t.offer(c).seller == win
+    level = wins["loser"] / max(1, wins["loser"] + wins["winner"])
+    ok = float(np.mean(err)) < 0.015 and 0.42 < level < 0.58 and len(again) > 150
+    return {"ok": bool(ok), "mean_abs_error": float(np.mean(err)), "after_cut_loser_share": level, "replayed": len(again),
+            "by_chance": got["by_chance"], "median_cut": got["median_cut"]}
+
+
+@recovery("say_do_gap")
+def check_say_do() -> dict:
+    """An honest scripted buyer (its stated switch price is exactly where it would switch) must show
+    no gap; one that states a limit 12% too high must be caught as saying more than it does."""
+    from . import challenge, interpret
+    from .buyers import ScriptedBuyer
+    p = load_profile(B2C)
+    base = generate(p, 1500, seed=41, presentation=PLAIN, rich_share=1.0)
+    sc = base + challenge.make_twins(p, base, share=1.0, kinds=["price_up"])
+    honest = interpret.say_do(sc, simulate(p, sc, samples=2), "scripted").set_index("step").loc["all"]
+    boast = interpret.say_do(sc, simulate(p, sc, samples=2, agents={"scripted": ScriptedBuyer(p, switch_bias=0.12)}),
+                             "scripted").set_index("step").loc["all"]
+    ok = honest["lo"] <= 0 <= honest["hi"] and abs(honest["gap"]) < 0.05 and boast["lo"] > 0.05
+    return {"ok": bool(ok), "honest_gap": float(honest["gap"]), "boast_gap": float(boast["gap"]), "pairs": int(honest["pairs"])}
+
+
+@recovery("transfer")
+def check_transfer() -> dict:
+    """A stand-in model with the same tastes but noisier answers must transfer (score near 1); one
+    with other tastes (price matters 0.4x, free returns 2x) must not."""
+    from . import interpret
+    from .buyers import ScriptedBuyer
+    p = load_profile(B2C)
+    sc = generate(p, 1500, seed=51, presentation=PLAIN)
+    ds = (simulate(p, sc, model="a") + simulate(p, sc, model="b", agents={"b": ScriptedBuyer(p, noise=0.4)})
+          + simulate(p, sc, model="c", agents={"c": ScriptedBuyer(p, scale={PRICE: 0.4, "free_returns": 2.0})}))
+    t = interpret.transfer(p, sc, ds).set_index(["fit_on", "predict"])["score"]
+    ok = t[("a", "b")] > 0.85 and t[("b", "a")] > 0.85 and t[("a", "c")] < 0.8 and t[("c", "a")] < 0.8 and abs(t[("a", "a")] - 1) < 1e-9
+    return {"ok": bool(ok), "same_tastes": float(t[("a", "b")]), "other_tastes": float(t[("a", "c")]), "other_to_same": float(t[("c", "a")])}
+
+
+@recovery("screening_rules")
+def check_screening() -> dict:
+    """From behaviour alone the detector must recover exactly the B2B buyer's two hard rules (no
+    payment on delivery, no 28-day lead time), and find nothing in the consumer market, where every
+    weakness can be bought back with price."""
+    from . import interpret
+    b2b, b2c = load_profile(ROOT / "profiles" / "b2b_packaging_2026.yaml"), load_profile(B2C)
+    found = {}
+    for name, p in (("b2b", b2b), ("b2c", b2c)):
+        sc = generate(p, 1500, seed=61, presentation=PLAIN)
+        t = interpret.screening(p, sc, simulate(p, sc), "scripted")
+        found[name] = sorted((r["field"], r["level"]) for _, r in t[t["screen"]].iterrows())
+    ok = found["b2b"] == [("lead_time_days", 28), ("net_days", 0)] and found["b2c"] == []
+    return {"ok": bool(ok), "b2b_screens": str(found["b2b"]), "b2c_screens": len(found["b2c"])}
+
+
 def run_all(verbose: bool = False) -> bool:
     ok = True
     for name in sorted(ESTIMATORS):
