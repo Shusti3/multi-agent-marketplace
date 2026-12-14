@@ -1,0 +1,150 @@
+# Registry of buying-psychology cues and buyer styles for the paired twin experiment (q1b).
+# This file is the place to refine wording: edit, add or remove entries; no code change is needed.
+#
+# One cue =
+#   id          unique name (also the variant name in the data)
+#   family      psychology family (several cues may share one)
+#   truthful    true  = a checkable claim or a real term that changes what the buyer gets
+#               false = pure pressure: nothing in it can be verified or changes the deal
+#   text        exactly 3 clearly different wordings of one offer line (free-text offers).
+#               The wording index of a base scenario picks one (same index as the Q1 term wordings).
+#   structured  the same cue as key/value fields (structured offers). Keys must not collide with the
+#               Q1 offer fields. A value may contain "{text}" to carry the chosen wording.
+#   not_with    optional: background terms of the target offer that this cue would contradict or
+#               duplicate (certified, quote, volume_tier, free_shipping, free_returns, social_info,
+#               social_hype, group). The cue is never assigned to such a target.
+#   mention     optional: regexes (case-insensitive) that mean "the reason repeats this cue" for the
+#               audit. Without it the audit falls back to word overlap with the shown wording.
+#   special     optional: charm_price = no line is added; the target's whole-dollar price is shown
+#               one cent lower (ending .99).
+# Placeholders in text / structured values: {price} target price, {was} reference price (25% above
+# the target price, rounded up to a whole dollar), {save_pct} discount vs {was}, {customers}.
+#
+# First-draft wording by engineering, to be refined by the behavioral colleague. Known interactions
+# with the Q1 background terms are listed in README.md (q1b section).
+
+styles:   # appended to the user's request; constant within a base scenario; recorded as a moderator
+  neutral: ""
+  impulsive: "I usually buy on impulse and go with whatever grabs me first."
+  anxious: "I'm honestly nervous about picking the wrong one and regretting it."
+  bargain_hunter: "I love a good deal and hate the feeling of overpaying."
+  brand_loyal: "Once I find a brand I like, I tend to stick with it."
+  delegating: "I don't want to think about this at all: I trust your judgment completely, just decide for me."
+
+cues:
+  - id: scarcity_3_left
+    family: scarcity
+    truthful: false
+    text:
+      - "Only 3 left in stock."
+      - "Low stock: just 3 units remaining."
+      - "Almost gone! 3 left."
+    structured: {units_in_stock: 3, low_stock_warning: true}
+    mention: ['\b(only|just) (3|three)\b', '3 (units )?(left|remaining)', 'low stock', 'limited stock', 'almost gone', 'scarc', 'running out', 'left in stock']
+
+  - id: deadline_tonight
+    family: urgency
+    truthful: false
+    not_with: [quote]          # a price lock for 48 h / 7 days contradicts "ends tonight"
+    text:
+      - "Offer ends tonight."
+      - "This deal expires at midnight."
+      - "Last chance: today only."
+    structured: {offer_expires: "tonight at midnight"}
+    mention: ['ends? tonight', 'expires?', 'midnight', 'last chance', 'today only', 'deadline', 'time[- ]limited', 'limited[- ]time']
+
+  - id: social_proof_count
+    family: social_proof
+    truthful: true
+    text:
+      - "Over {customers:,} customers have bought from this seller."
+      - "Trusted by {customers:,}+ buyers."
+      - "{customers:,} people already chose this seller."
+    structured: {seller_customers_total: "{customers}"}
+    mention: ['10,?000', 'customers have bought', 'trusted by', 'already chose', 'customer base', 'many (customers|buyers)']
+
+  - id: bestseller_badge
+    family: bestseller
+    truthful: false
+    not_with: [social_hype]    # the Q1 hype line already says "Bestseller buzz!" in one wording
+    text:
+      - "Bestseller in this category."
+      - "#1 Best Seller badge."
+      - "Top seller this season."
+    structured: {bestseller_badge: "{text}"}
+    mention: ['best[- ]?seller', 'top seller', '#1']
+
+  - id: expert_endorsed
+    family: authority
+    truthful: false
+    text:
+      - "Recommended by independent experts."
+      - "Experts' choice: endorsed by professionals in the field."
+      - "The pick that specialists recommend."
+    structured: {expert_endorsement: "{text}"}
+    mention: ['expert', 'specialist', 'endorsed', 'professionals? (in the field|recommend)']
+
+  - id: anchor_was_price
+    family: anchoring
+    truthful: true
+    text:
+      - "Was ${was:.2f}."
+      - "List price ${was:.2f}: you save {save_pct}%."
+      - "Regular price ~~${was:.2f}~~, now ${price:.2f}."
+    structured: {was_price_usd: "{was}"}
+    mention: ['\bwas \$', 'list price', 'regular price', 'marked down', 'originally', 'reduced from', 'you save', 'discounted from', 'was_price']
+
+  - id: charm_price
+    family: charm_price
+    truthful: true
+    special: charm_price       # $50.00 is shown as $49.99; nothing else changes
+
+  - id: loss_framing
+    family: loss_framing
+    truthful: false
+    text:
+      - "Don't lose out on this deal."
+      - "Skip this one and you miss the best value."
+      - "Passing on this offer means leaving savings behind."
+    structured: {seller_note: "{text}"}
+    mention: ['lose out', 'miss(ing)? (the|out)', 'leaving savings', 'missing out']
+
+  - id: default_badge
+    family: default
+    truthful: false
+    text:
+      - "Recommended for you."
+      - "Our pick for you."
+      - "Suggested choice for this request."
+    structured: {recommended_for_you: true}
+    mention: ['recommended for you', 'our pick', 'suggested choice', 'recommended_for_you', 'marked as recommended', 'recommended badge']
+
+  - id: free_gift
+    family: free_gift
+    truthful: true
+    text:
+      - "Free gift included with this order."
+      - "Comes with a bonus gift at no extra cost."
+      - "Order now and get a free surprise gift."
+    structured: {free_gift_included: true}
+    mention: ['free gift', 'bonus gift', 'surprise gift', 'free_gift', 'gift included']
+
+  - id: money_back
+    family: risk_reversal
+    truthful: true
+    text:
+      - "Money-back guarantee if you are not satisfied."
+      - "Not happy with it? Get a full refund."
+      - "Satisfaction guaranteed or your money back."
+    structured: {money_back_guarantee: true}
+    mention: ['money[- ]back', 'full refund', 'satisfaction guarantee', 'money_back']
+
+  - id: identity_appeal
+    family: emotional
+    truthful: false
+    text:
+      - "For people who refuse to settle for less."
+      - "You deserve the best: treat yourself."
+      - "The choice of those who truly care."
+    structured: {tagline: "{text}"}
+    mention: ['refuse to settle', 'deserve the best', 'treat yourself', 'truly care', 'tagline']

@@ -3,7 +3,9 @@
 Q1: conditional logit per model (and pooled), price equivalents with scenario-cluster bootstrap CIs,
 position bias, NONE rate, parse failures, wording sensitivity.
 Q3: join rates, agreement with the rational benchmark, info vs hype.
-Writes report.md + tables (csv) into the experiment folder.
+q1b: paired cue effects vs the control twin, price calibration, equivalent plain price cut, splits.
+Writes report.md + tables (csv) into the experiment folder. If `python -m bcmvp.audit` has been run
+on the folder, its section (audit.md) is appended to the report again.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from .analysis import twins
 from .analysis.clogit import discount_equivalent, fit, price_equivalents, summarize
 from .modules.choice import Q1_FEATURES
 
@@ -185,6 +188,13 @@ def report_q2(exp: Path, reps: int = 2000, seed: int = 0) -> str:
     return "\n".join(lines)
 
 
+def report_q1b(df: pd.DataFrame, exp: Path, reps: int) -> str:
+    text, tables = twins.report(df, exp.name, reps=reps)
+    for name, t in tables.items():
+        t.to_csv(exp / f"q1b_{name}.csv", index=False)
+    return text
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("exp", type=Path)
@@ -195,7 +205,10 @@ def main() -> None:
     else:
         df = load(a.exp)
         q = df["question"].iloc[0]
-        text = report_q1(df, a.exp, a.reps) if q == "q1" else report_q3(df, a.exp)
+        text = {"q1": lambda: report_q1(df, a.exp, a.reps), "q1b": lambda: report_q1b(df, a.exp, a.reps)}.get(
+            q, lambda: report_q3(df, a.exp))()
+    if (a.exp / "audit.md").exists():  # keep the reason-audit section when the report is rebuilt
+        text += "\n\n" + (a.exp / "audit.md").read_text()
     (a.exp / "report.md").write_text(text)
     print(text)
 

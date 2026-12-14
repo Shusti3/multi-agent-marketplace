@@ -140,8 +140,11 @@ def buyer_request(world: dict, product: dict, rng: random.Random) -> tuple[str, 
                   "budget": budget, "timing": timing}
 
 
-def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4, think_aloud_share: float = 0.1) -> list[Scenario]:
-    rng = random.Random(f"q1|{world['vertical']}|{seed}")
+def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4, think_aloud_share: float = 0.1,
+                 stream: str = "q1") -> list[Scenario]:
+    """stream names the seed stream and the id prefix. "q1" is the pre-registered design (frozen by
+    tests/test_q1_frozen.py); q1b draws its base scenarios from the same generator under stream "q1b"."""
+    rng = random.Random(f"{stream}|{world['vertical']}|{seed}")
     total = n * n_offers
     cols = {
         "price_delta": _balanced(PRICE_DELTAS, total, rng),
@@ -180,8 +183,8 @@ def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4, think_aloud_
             offers.append(Offer(LETTERS[j], brands[j], product["name"], price, product["base_price"], a))
         out.append(
             Scenario(
-                scenario_id=f"q1-{world['vertical']}-{seed}-{i:04d}",
-                question="q1",
+                scenario_id=f"{stream}-{world['vertical']}-{seed}-{i:04d}",
+                question=stream,
                 vertical=world["vertical"],
                 product_sku=product["sku"],
                 request=request,

@@ -2,7 +2,10 @@
 
 Builds scenarios from the config, runs every model on them, writes:
   runs/<experiment>/scenarios.jsonl   every scenario exactly as shown to the agents
-  runs/<experiment>/decisions.jsonl   long dataset (one row per alternative per decision)
+  runs/<experiment>/prompts.jsonl     every prompt as tagged segments [[tag, text], ...]; the "system"
+                                      segment is the system message, the rest joined is the user message
+  runs/<experiment>/decisions.jsonl   Q1/Q3: one row per alternative per decision; q1b: one row per decision
+  runs/<experiment>/calls.jsonl       telemetry, one line per LLM call (appended; see bcmvp.telemetry)
   runs/<experiment>/manifest.json     git commit, config hash, models, seeds, cost meter
 """
 
@@ -19,7 +22,8 @@ from pathlib import Path
 import yaml
 
 from .core.llm import LLMClient, ModelSpec
-from .design.render import render
+from .design.cues import q1b_scenarios
+from .design.render import join_segments, segments
 from .design.scenarios import load_world, q1_scenarios, q3_scenarios
 from .modules.choice import run_choices
 from .modules.scripted import SCRIPTED
@@ -38,10 +42,11 @@ def git_commit() -> str:
 
 def build_scenarios(cfg: dict) -> list:
     out = []
-    gen = {"q1": q1_scenarios, "q3": q3_scenarios}[cfg["question"]]
+    gen = {"q1": q1_scenarios, "q3": q3_scenarios, "q1b": q1b_scenarios}[cfg["question"]]
+    kw = {k: cfg[k] for k in ("k_cues", "cues", "styles") if k in cfg} if cfg["question"] == "q1b" else {}
     for v in cfg["verticals"]:
         world = load_world(ROOT / "worlds" / f"{v}.yaml")
-        out += gen(world, cfg["n_per_vertical"], cfg["seed"])
+        out += gen(world, cfg["n_per_vertical"], cfg["seed"], **kw)
     return out
 
 
@@ -52,14 +57,16 @@ async def main_async(cfg_path: Path, limit: int | None) -> Path:
     scenarios = build_scenarios(cfg)
     if limit:
         scenarios = scenarios[:limit]
-    with (exp_dir / "scenarios.jsonl").open("w") as f:
+    with (exp_dir / "scenarios.jsonl").open("w") as f, (exp_dir / "prompts.jsonl").open("w") as fp:
         for sc in scenarios:
-            f.write(json.dumps({"scenario_id": sc.scenario_id, "messages": render(sc), "scenario": json.loads(sc.to_json())}) + "\n")
+            segs = segments(sc)
+            f.write(json.dumps({"scenario_id": sc.scenario_id, "messages": join_segments(segs), "scenario": json.loads(sc.to_json())}) + "\n")
+            fp.write(json.dumps({"scenario_id": sc.scenario_id, "segments": segs}) + "\n")
     models = [ModelSpec(**m) for m in cfg["models"]]
-    client = LLMClient(ROOT / cfg.get("cache_dir", "cache"), scripted=SCRIPTED)
+    client = LLMClient(ROOT / cfg.get("cache_dir", "cache"), scripted=SCRIPTED, call_log=exp_dir / "calls.jsonl")
     t0 = time.time()
     try:
-        await run_choices(client, scenarios, models, cfg.get("samples", 1), exp_dir / "decisions.jsonl")
+        await run_choices(client, scenarios, models, cfg.get("samples", 1), exp_dir / "decisions.jsonl", collect=False)
     finally:
         await client.aclose()
     manifest = {
@@ -79,7 +86,7 @@ async def main_async(cfg_path: Path, limit: int | None) -> Path:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("config", type=Path)
-    ap.add_argument("--limit", type=int, default=None, help="only the first N scenarios (pilot/smoke)")
+    ap.add_argument("--limit", type=int, default=None, help="only the first N scenarios (pilot/smoke; q1b: 3 + k_cues per base scenario)")
     a = ap.parse_args()
     asyncio.run(main_async(a.config, a.limit))
 

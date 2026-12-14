@@ -1,0 +1,15 @@
+# q1b dry run (paired twin cue experiment): scripted agents with known cue effects, no API.
+# Pass = the analysis recovers the planted effects (tests/test_q1b.py checks it).
+# 1,200 base scenarios x (control + 2 price cuts + 4 cues) = 8,400 prompts per model.
+# scripted-q1b      fresh noise in every call (a model that samples afresh): widest intervals
+# scripted-q1b-crn  same noise for all variants of a base scenario (a near-deterministic model)
+experiment: q1b_dry
+question: q1b
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 400
+seed: 1
+samples: 1
+k_cues: 4          # cue variants per base scenario, drawn balanced from design/cues.yaml
+models:
+  - {name: scripted-q1b, provider: scripted, concurrency: 64}
+  - {name: scripted-q1b-crn, provider: scripted, concurrency: 64}
