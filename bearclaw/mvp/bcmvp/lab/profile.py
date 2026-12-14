@@ -121,6 +121,8 @@ class Profile:
     costs: CostModel
     capabilities: dict
     policy: list[dict] = field(default_factory=list)
+    acts: dict = field(default_factory=dict)        # what a request can signal: act -> keywords (belief box, step 7)
+    questions: list = field(default_factory=list)  # clarifying questions the seller may ask: {id, text, p_yes: {type: p}}
     presentation: dict = field(default_factory=dict)   # how offers are SHOWN (step 3): shares of scenarios with a
     # sponsored label, a pre-selected offer, a field that is only available on request, and which fields
     raw: dict = field(default_factory=dict, repr=False)
@@ -234,7 +236,8 @@ def load_profile(path: str | Path) -> Profile:
         price_deltas=[float(x) for x in raw["price_deltas"]], attributes=attrs, buyer_types=types,
         intents=intents, truth=raw.get("truth") or {},
         costs=CostModel(**{"channel_fee": float(caps["channel_fee"]), **(raw.get("costs") or {})}),
-        capabilities=caps, policy=list(raw.get("policy") or []),
+        capabilities=caps, policy=list(raw.get("policy") or []), acts=dict(raw.get("acts") or {}),
+        questions=list(raw.get("questions") or []),
         presentation={"sponsored_share": 0.0, "preselected_share": 0.0, "on_request_share": 0.0, "on_request": [],
                       **(raw.get("presentation") or {})}, raw=raw)
     for name in p.presentation["on_request"]:
@@ -242,6 +245,12 @@ def load_profile(path: str | Path) -> Profile:
             raise ValueError(f"presentation.on_request names an unknown attribute: {name}")
     if p.n_offers > len(p.sellers):
         raise ValueError("n_offers is larger than the number of sellers")
+    for q in p.questions:        # the key is p_yes, not yes: YAML reads a bare `yes` as the boolean true
+        if not isinstance(q.get("p_yes"), dict) or "id" not in q or "text" not in q:
+            raise ValueError(f"question {q.get('id')}: needs id, text and p_yes: {{buyer type: chance of a yes}}")
+        unknown = set(q["p_yes"]) - {t.name for t in types}
+        if unknown:
+            raise ValueError(f"question {q['id']}: p_yes names unknown buyer types {sorted(unknown)}")
     for t in types:                       # every weight must name a real feature
         p.type_weights(t.name, next(iter(intents)))
     return p

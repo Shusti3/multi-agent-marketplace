@@ -103,7 +103,7 @@ def pick(n: int, *key: Any) -> int:
 
 
 def generate(profile: Profile, n: int, seed: int = 0, start: int = 0, reason_share: float = 0.15,
-             rich_share: float = 1.0, presentation: dict | None = None) -> list[LabScenario]:
+             rich_share: float = 1.0, presentation: dict | None = None, hint_noise: float = 0.0) -> list[LabScenario]:
     """n scenarios with random (independent, uniform) attribute levels: a plain random design.
 
     Independent uniform levels keep every attribute uncorrelated with price and with position by
@@ -118,6 +118,10 @@ def generate(profile: Profile, n: int, seed: int = 0, start: int = 0, reason_sha
     of the offer's content so its effect can be separated: sponsored_share (one random offer carries
     a "Sponsored" label), preselected_share (one random offer is the pre-selected default),
     on_request_share (one field from `on_request` is hidden on every offer and must be asked for).
+
+    hint_noise: share of requests whose hint does NOT reveal the buyer type (half say nothing, half
+    carry another type's hint). 0 = every request carries its own type's hint. Used by the belief box
+    (step 7), where reading a buyer must be tested on requests that are not all clear.
     """
     pres = {**profile.presentation, **(presentation or {})}
     out = []
@@ -128,11 +132,19 @@ def generate(profile: Profile, n: int, seed: int = 0, start: int = 0, reason_sha
         intent = _pick_share(rng, [(k, float(v["share"])) for k, v in profile.intents.items()])
         t = next(b for b in profile.buyer_types if b.name == btype)
         qty = rng.choice(profile.request.get("quantity", [1]))
-        request = rng.choice(profile.request["templates"]).format(
-            product=product["name"], need=rng.choice(profile.request.get("needs", [""])),
-            hint=rng.choice(t.hints) if t.hints else "", qty=qty,
-            intent=rng.choice(profile.intents[intent].get("hints", [""])))
-        request = " ".join(request.split())
+        template = rng.choice(profile.request["templates"])
+        need = rng.choice(profile.request.get("needs", [""]))
+        hint = rng.choice(t.hints) if t.hints else ""
+        intent_hint = rng.choice(profile.intents[intent].get("hints", [""]))
+        sid = f"{profile.name}-{seed}-{i:05d}"
+        hinted = btype                                   # the type the request's hint points to ("" = no hint)
+        if flag(hint_noise / 2, sid, "hint-drop"):
+            hint, hinted = "", ""
+        elif flag((hint_noise / 2) / max(1e-9, 1 - hint_noise / 2), sid, "hint-swap") and len(profile.buyer_types) > 1:
+            others = [b for b in profile.buyer_types if b.name != btype and b.hints]
+            other = others[pick(len(others), sid, "hint-who")]
+            hint, hinted = other.hints[pick(len(other.hints), sid, "hint-which")], other.name
+        request = " ".join(template.format(product=product["name"], need=need, hint=hint, qty=qty, intent=intent_hint).split())
         sellers = rng.sample(profile.sellers, profile.n_offers)
         offers = []
         for j, seller in enumerate(sellers):
@@ -140,9 +152,10 @@ def generate(profile: Profile, n: int, seed: int = 0, start: int = 0, reason_sha
             offers.append(make_offer(profile, LETTERS[j], seller, product["base_price"],
                                      1.0 + rng.choice(profile.price_deltas), attrs))
         fmt = "fields" if rng.random() < float(profile.capabilities["structured_share"]) else "text"
-        sid = f"{profile.name}-{seed}-{i:05d}"
         rich = flag(rich_share, sid, "rich")
         meta = {"rich": rich, "ask_reason": rich and flag(reason_share, sid, "reason")}
+        if hint_noise:
+            meta["hinted"] = hinted
         if flag(pres["sponsored_share"], sid, "sponsored"):
             offers[pick(len(offers), sid, "sponsored-who")].sponsored = True
         if flag(pres["preselected_share"], sid, "preselected"):

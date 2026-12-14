@@ -374,6 +374,35 @@ def check_seller_arms() -> dict:
             "messages_cut": float(pushed.loc["llm_free", "messages_cut"])}
 
 
+@recovery("belief_lift")
+def check_belief() -> dict:
+    """Known answers for the belief box: a sensor that reads nothing gives exactly the one-size
+    offer; clear requests are read right and reach the known-type profit without asking; with unclear
+    requests the order is one-size < belief < belief + question < known type."""
+    from . import belief, market
+    p = load_profile(B2C)
+    c = market.Candidates(p)
+    truth, weights = market.Truth(p, c), belief.truth_weights(p, c)
+
+    def run(noise: float, sensor=None, drop: float = 0.03):
+        sensor = sensor or belief.KeywordSensor(p)
+        like = belief.learn_likelihood(p, generate(p, 3000, seed=80, presentation=PLAIN, hint_noise=noise), sensor)
+        eps = [market.Episode(s, s.offers[0].letter) for s in generate(p, 400, seed=81, presentation=PLAIN, hint_noise=noise)]
+        t = belief.summarize(belief.evaluate(belief.BeliefBox(p, c, weights, like, ask_drop=drop), eps, truth, sensor), reps=300)
+        return t.set_index("policy"), t.attrs
+
+    deaf, _ = run(0.4, sensor=lambda request: frozenset())
+    clear, clear_a = run(0.0)
+    murky, murky_a = run(0.8)
+    ok = (abs(deaf.loc["belief", "lift"]) < 0.002 and clear_a["top_is_true"] > 0.99 and clear_a["ask_rate"] == 0.0
+          and abs(clear.loc["belief", "share"] - clear.loc["oracle_type", "share"]) < 0.002
+          and murky.loc["pooled", "share"] < murky.loc["belief", "share"] < murky.loc["belief_ask", "share"] < murky.loc["oracle_type", "share"]
+          and murky.loc["belief_ask", "lift_lo"] > 0 and murky_a["ask_rate"] > 0.2)
+    return {"ok": bool(ok), "one_size": float(murky.loc["pooled", "share"]), "belief": float(murky.loc["belief", "share"]),
+            "belief_ask": float(murky.loc["belief_ask", "share"]), "known_type": float(murky.loc["oracle_type", "share"]),
+            "ask_rate_unclear": float(murky_a["ask_rate"]), "ask_rate_clear": float(clear_a["ask_rate"])}
+
+
 def run_all(verbose: bool = False) -> bool:
     ok = True
     for name in sorted(ESTIMATORS):

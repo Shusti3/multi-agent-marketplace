@@ -51,6 +51,20 @@ def cmd_sellers(a: argparse.Namespace) -> None:
     print((run_dir / "sellers.md").read_text())
 
 
+def cmd_belief(a: argparse.Namespace) -> None:
+    from . import belief
+    from .profile import load_profile
+    from .run import ROOT
+    t = belief.demo(load_profile(ROOT / a.profile), hint_noise=a.noise, n=a.episodes, ask_drop=a.ask_drop)
+    print(f"requests that do not reveal the buyer type: {100 * a.noise:.0f}%; a question loses the buyer with chance "
+          f"{100 * a.ask_drop:.0f}%\nbox guessed the buyer right in {100 * t.attrs['top_is_true']:.0f}% of requests; "
+          f"asked a question in {100 * t.attrs['ask_rate']:.0f}%\n")
+    print("policy        share of possible profit   lift over one-size offer")
+    for _, r in t.iterrows():
+        print(f"{r['policy']:<13} {100 * r['share']:5.1f}% [{100 * r['lo']:.1f}, {100 * r['hi']:.1f}]       "
+              f"{100 * r['lift']:+5.1f} [{100 * r['lift_lo']:+.1f}, {100 * r['lift_hi']:+.1f}]")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -71,6 +85,12 @@ def main() -> None:
     r = sub.add_parser("sellers", help="run the four seller arms of a config and print the score tables")
     r.add_argument("config")
     r.set_defaults(fn=cmd_sellers)
+    r = sub.add_parser("belief", help="belief box on scripted buyers: one-size offer vs reading the buyer vs asking")
+    r.add_argument("profile")
+    r.add_argument("--noise", type=float, default=0.4, help="share of requests whose hint does not reveal the buyer type")
+    r.add_argument("--episodes", type=int, default=500)
+    r.add_argument("--ask-drop", type=float, default=0.03, help="chance that a clarifying question loses the buyer")
+    r.set_defaults(fn=cmd_belief)
     a = p.parse_args()
     a.fn(a)
 

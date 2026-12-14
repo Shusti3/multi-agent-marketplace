@@ -102,6 +102,24 @@ intents:
   hot: {share: 0.6, hints: ["I want to order today."], none: -1.6}
   cold: {share: 0.4, hints: ["I am only comparing options for now."], none: -0.3}
 
+# What a request can signal (belief box, lab/belief.py). Keywords feed the offline keyword sensor; an LLM
+# sensor gets the act names and labels the request itself.
+acts:
+  price: ["price", "cheap", "cost", "budget"]
+  risk: ["burned", "send it back", "trust", "track record", "return"]
+  speed: ["fast", "this week", "almost out", "speed", "urgent"]
+  repeat: ["next month", "regularly", "partner", "order more"]
+  today: ["today"]
+  browsing: ["comparing", "for now", "just looking"]
+
+# Clarifying questions the seller's bot may ask. `p_yes` = chance that a buyer of that type says yes
+# (assumed; with real buyer agents these are measured). Types not listed use `default`.
+questions:
+  - {id: speed, text: "Do you need it within three days?", p_yes: {urgent: 0.95}, default: 0.15}
+  - {id: returns, text: "Is an easy return important to you?", p_yes: {risk_averse: 0.95, planner: 0.4}, default: 0.2}
+  - {id: repeat, text: "Will you order this again soon?", p_yes: {planner: 0.9}, default: 0.2}
+  - {id: budget, text: "Is the lowest price your main concern?", p_yes: {price_hunter: 0.95, planner: 0.3}, default: 0.15}
+
 truth:
   weights: {ln_price: -8.0, free_returns: 0.45, delivery_days: -0.12, "price_lock=48h": 0.10, "price_lock=7d": 0.20, volume_tier: 0.10, purchase_count: 0.30}
   noise: 0.3                         # Gumbel scale. 1 = textbook logit (two calls on one prompt disagree ~60%);

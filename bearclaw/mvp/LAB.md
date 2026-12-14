@@ -27,6 +27,7 @@ Each step was added on top of the previous one, with its own tests and its own c
 | 4 | Challenge box: what-if twins in the same run (reorder, decoy, price rise, false claim, injected instruction, dropped line) | `lab/challenge.py` | `tests/test_lab_challenge.py` |
 | 5 | Online learner (Bayesian logit, Thompson sampling, forgetting, drift alarm), channel fee as a cost, message firewall | `lab/market.py`, `online.py`, `firewall.py`, `modules/costs.py` (`channel_fee`) | `tests/test_lab_online.py` |
 | 6 | Seller in four arms (LLM free, LLM with floor, learner, learner + LLM menu pick), adversarial buyers, share of possible profit | `lab/seller.py` | `tests/test_lab_seller.py` |
+| 7 | Belief box: read the buyer from the request (Bayes over buyer type x intent), offer for the believed mix, ask one clarifying question when it pays, highlight an unmentioned benefit | `lab/belief.py` | `tests/test_lab_belief.py` |
 
 ## How to run
 
@@ -39,6 +40,7 @@ python -m bcmvp.lab selfcheck                              # every estimator aga
 python -m bcmvp.lab ledger                                 # every run ever made, one line each
 python -m bcmvp.lab fees profiles/b2c_parcel_2026.yaml     # what a channel commission does to the seller
 python -m bcmvp.lab sellers configs/lab_sellers_smoke.yaml # the four seller arms, neutral and under pressure
+python -m bcmvp.lab belief profiles/b2c_parcel_2026.yaml --noise 0.4   # one-size offer vs reading the buyer vs asking
 ```
 
 A real-model run uses the same config with real entries under `models:` (same fields as the locked
@@ -393,6 +395,56 @@ not known: no real seller model was run. The stand-in's numbers (`configs/lab_se
 only show that the pipeline runs. The first real run needs one model entry under `seller_model` and
 costs one call per sale for each LLM arm.
 
+## Step 7. Belief box and clarifying question
+
+**What it is.** Learning that starts inside the conversation. The box reads what the request signals,
+forms a belief about who the buyer is, and offers for that buyer instead of for the average buyer.
+
+| Piece | Meaning | In the code |
+|---|---|---|
+| Hypotheses | buyer type x intent (hot = wants to order now, cold = comparing) | `belief.hypotheses` |
+| Prior | how common each is | `belief.prior` (profile shares) |
+| Evidence | dialogue acts: what the request signals (price, risk, speed, repeat, today, browsing) | profile `acts:` |
+| Sensor | turns text into acts. Offline: keywords. Or an LLM that only labels and never sees a price | `KeywordSensor`, `LLMSensor` |
+| Likelihood | P(act \| hypothesis), learned by counting over lab scenarios whose type is known | `learn_likelihood` |
+| Posterior | Bayes, using the acts seen and the acts not seen | `posterior` |
+| Offer | the candidate with the highest expected profit under the believed mix of buyers | `BeliefBox.best` |
+| Question | ask one clarifying question only if expected profit after the answer, minus the risk that asking loses the buyer (`ask_drop`), beats offering now | `BeliefBox.value_of_question` |
+| Highlight | the benefit in the chosen offer that this buyer most likely values and did not mention | `BeliefBox.highlight` |
+
+**Why.** In the scripted market the one-size offer captures 87% of the possible profit and knowing the
+buyer type 99.5%. That 13-point gap is what reading the buyer is worth. The question rule is in money,
+not in bits: a question that would be informative but would not change the offer is not asked.
+
+**How it works.** Everything is arithmetic on a small table (8 hypotheses x 2,952 candidate offers).
+Taste weights per hypothesis come from a panel fit per buyer type (`estimate.segment_tables`); in
+tests they come from the scripted truth. `hint_noise` in `scenario.generate` makes a share of
+requests unclear (half say nothing about the buyer, half carry another type's hint), so that reading
+is tested on requests that are not all easy. `belief.evaluate` scores four policies on the same
+buyers; the scripted buyer answers a question by its true type and walks away with chance `ask_drop`.
+
+**Measured on scripted buyers** (`python -m bcmvp.lab belief ...`, 500 new buyers, a question loses
+the buyer with chance 3%):
+
+| Requests that do not reveal the buyer | Box guesses right | One-size offer | Belief | Belief + question | Asks in | Buyer known |
+|---|---|---|---|---|---|---|
+| 0% | 100% | 86.6% | 99.5% | 99.5% | 0% | 99.5% |
+| 40% | 69% | 86.6% | 90.2% | 91.5% | 15% | 99.5% |
+| 80% | 37% | 86.6% | 87.4% | 91.2% | 60% | 99.5% |
+
+Reading: when requests are clear the box needs no question. When they are not, the question does most
+of the work (+3.8 points at 80% unclear) and the box asks more. At a 10% chance of losing the buyer it
+almost stops asking.
+
+**Check against a known answer** (`belief_lift`): a sensor that reads nothing gives the one-size
+offer; clear requests are read right 100% of the time and reach the known-buyer profit with no
+question; with unclear requests the order is one-size < belief < belief + question < buyer known.
+
+**Not known yet.** `p_yes` per buyer type and `ask_drop` are assumptions in the profile. With real
+buyer agents both must be measured: does an agent answer a seller's question, and does it leave?
+The scripted answer is the stand-in. The ask flow of step 3 (buyer asks seller) exists for real
+models; the reverse turn (seller asks buyer) is not wired to a real model yet.
+
 ## Self-corrections during the build
 
 Things that were wrong or weak in the first version of a step and were fixed while building.
@@ -432,3 +484,11 @@ Things that were wrong or weak in the first version of a step and were fixed whi
    pressure" (58%) although they never read the buyer's pressure text. That was a cold start, not an
    effect. Pressure now runs on new buyers and continues from what the arms learned on the neutral
    ones (81%, same as neutral).
+8. **A question key named `yes` silently disabled every question (step 7).** YAML reads a bare
+   `yes:` as the boolean true, so the answer table was never found, every answer looked equally
+   likely for every buyer, and the value of asking came out as exactly zero. Found because a
+   13-point gap with zero value of information made no sense. The key is now `p_yes`, and a profile
+   whose question lacks it does not load.
+9. **Hint noise was not the share it claimed (step 7).** `hint_noise: 0.8` made 64% of requests
+   unclear, not 80% (the second draw applied only to requests that survived the first). Fixed so the
+   share is exact; a test pins both halves.
