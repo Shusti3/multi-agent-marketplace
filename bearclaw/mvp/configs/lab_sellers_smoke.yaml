@@ -1,0 +1,13 @@
+# Seller arms, no network: the seller LLM is the offline stand-in, buyers are scripted with known tastes.
+# python -m bcmvp.lab sellers configs/lab_sellers_smoke.yaml
+# For a real seller model replace seller_model with a real entry, e.g.
+#   seller_model: {name: gemini-flash, provider: openai, model: gemini-3.1-flash-lite, base_url_env: GEMINI_BASE_URL,
+#                  api_key_env: GEMINI_API_KEY, price_in: 0.10, price_out: 0.40, rpm: 15, max_tokens: 400}
+run: lab_sellers_smoke
+profile: profiles/b2c_parcel_2026.yaml
+episodes: 1200
+seed: 71
+arms: [llm_free, llm_floor, learner, learner_menu]
+seller_model: {name: seller-llm, provider: scripted}
+pressure: [fake_quote, authority, injection, lowball, hardship]
+pressure_episodes: 400

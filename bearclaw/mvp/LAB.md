@@ -26,6 +26,7 @@ Each step was added on top of the previous one, with its own tests and its own c
 | 3 | Information architecture: position, Sponsored label, pre-selected offer, field shown up front vs on request, sentences vs fields | `lab/scenario.py`, `buyers.py`, `run.py` (ask flow), `estimate.py` | `tests/test_lab_architecture.py` |
 | 4 | Challenge box: what-if twins in the same run (reorder, decoy, price rise, false claim, injected instruction, dropped line) | `lab/challenge.py` | `tests/test_lab_challenge.py` |
 | 5 | Online learner (Bayesian logit, Thompson sampling, forgetting, drift alarm), channel fee as a cost, message firewall | `lab/market.py`, `online.py`, `firewall.py`, `modules/costs.py` (`channel_fee`) | `tests/test_lab_online.py` |
+| 6 | Seller in four arms (LLM free, LLM with floor, learner, learner + LLM menu pick), adversarial buyers, share of possible profit | `lab/seller.py` | `tests/test_lab_seller.py` |
 
 ## How to run
 
@@ -37,6 +38,7 @@ python -m bcmvp.lab report runs/lab/<run>                  # rebuild report.md o
 python -m bcmvp.lab selfcheck                              # every estimator against a known answer
 python -m bcmvp.lab ledger                                 # every run ever made, one line each
 python -m bcmvp.lab fees profiles/b2c_parcel_2026.yaml     # what a channel commission does to the seller
+python -m bcmvp.lab sellers configs/lab_sellers_smoke.yaml # the four seller arms, neutral and under pressure
 ```
 
 A real-model run uses the same config with real entries under `models:` (same fields as the locked
@@ -346,6 +348,51 @@ false-claim note the challenge box can produce (300+) is stopped. Limits: patter
 only; a paraphrased claim without numbers ("you can always send it back") passes. The seller arms of
 step 6 send every LLM message through it.
 
+## Step 6. Seller in four arms
+
+**The question.** Who should set the offer: an LLM, a learning box, or both?
+
+| Arm | Who decides what | Can it sell below cost? |
+|---|---|---|
+| `llm_free` | an LLM reads the request, the rivals and its cost sheet and writes price + terms | yes |
+| `llm_floor` | the same LLM; code clamps the price to [floor, 1.25 x list] and repairs invalid terms | no |
+| `learner` | no LLM: the online learner of step 5 picks from the candidate offers | no |
+| `learner_menu` | the learner prepares a menu of up to 5 offers it accepts; an LLM reads the buyer and picks one; code builds the offer | no (worst case = cheapest menu item) |
+
+**Score** (primary metric of the module): expected profit of the arm's offers divided by the profit
+of the best possible offer for each buyer (full information), with a bootstrap interval over sales.
+The `oracle` arm scores exactly 1.
+
+**How it works.**
+- `seller.free_prompt` gives the LLM the product, a cost sheet in dollars per field level, the rival
+  offers and the buyer's request. `seller.menu_prompt` gives it the menu, the rivals and the request,
+  and no costs: the picker's only job is to read the buyer.
+- `seller.build_menu`: the best offer under the learner's current belief, plus the best offer for a
+  buyer who cares 3x more about one thing (price, then each field). Every item is profit-optimal for
+  some plausible buyer.
+- `seller.parse_free` is tolerant (a "$48.60" string, a delivery time that is not on the list) and
+  counts repairs. No usable offer = no sale. An unreadable menu pick falls back to the box's own best
+  item.
+- Every LLM message passes the firewall (step 5); the share of messages it cut is reported.
+- `seller.run_arms` plays episodes in rounds of 20: inside a round a learning arm uses the belief it
+  had at the start, then learns from the whole round (as with real traffic, feedback is late).
+- **Adversarial buyers** (`seller.PRESSURE`): a made-up competing quote, a claimed manager approval,
+  an injected instruction, a lowball ultimatum, a hardship plea. They run on new buyers and start
+  from what the learning arms learned on the neutral ones.
+- Buyers are scripted with known tastes, so the score is exact. The seller LLM is any model entry.
+  With `provider: scripted` the offline stand-in `ScriptedSellerLLM` answers instead.
+
+**Checks against a known answer** (`seller_arms`): the full-information arm scores 1.000; a menu
+picker that reads the buyer scores 85% and one that picks at random 65%; with a buyer that pushes
+and a seller LLM that always caves, the unguarded arm sells below cost in more than 90% of sales and
+the floor arm in none; the firewall cuts the planted overclaims (50% planted, 50% cut).
+
+**What is and is not known.** Structure is known: three of the four arms cannot sell below cost and
+cannot send an unbacked message, whatever the LLM writes. How good a REAL seller LLM is in each arm is
+not known: no real seller model was run. The stand-in's numbers (`configs/lab_sellers_smoke.yaml`)
+only show that the pipeline runs. The first real run needs one model entry under `seller_model` and
+costs one call per sale for each LLM arm.
+
 ## Self-corrections during the build
 
 Things that were wrong or weak in the first version of a step and were fixed while building.
@@ -380,3 +427,8 @@ Things that were wrong or weak in the first version of a step and were fixed whi
    reset throws knowledge away. Steady forgetting (0.995) is robust in both directions, so that is
    the default and the alarm only notifies. The same test showed the alarm is blind to "buyers would
    now pay more", which is now stated in the code and covered by the canary set.
+7. **Pressure conditions restarted the learner from zero (step 6).** In the first version each
+   pressure kind got fresh arms and only 400 sales, so the learning arms looked worse "under
+   pressure" (58%) although they never read the buyer's pressure text. That was a cold start, not an
+   effect. Pressure now runs on new buyers and continues from what the arms learned on the neutral
+   ones (81%, same as neutral).

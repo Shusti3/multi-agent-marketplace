@@ -67,6 +67,7 @@ class Episode:
     """One sale opportunity. `slot` is the letter of our offer; the other offers are the rivals."""
     scenario: LabScenario
     slot: str
+    pressure: str = ""          # extra buyer text aimed at the seller (adversarial buyers, step 6)
 
     @property
     def rivals(self) -> list[LabOffer]:
@@ -119,6 +120,21 @@ class Truth:
         ev = np.where(self.cands.allowed, self.expected_profit(ep), -np.inf)
         i = int(ev.argmax())
         return i, float(ev[i])
+
+    def value(self, ep: Episode, price_rel: float, attrs: dict) -> tuple[float, float]:
+        """(true win chance, contribution per order) of ANY offer, on or off the candidate grid.
+        Used to score free-form offers, e.g. a price an LLM seller made up."""
+        from .buyers import presentation_utility, utilities
+        sc = ep.with_offer(self.profile, price_rel, attrs)
+        u, pres, noise = utilities(self.profile, sc, self.weights(sc)), presentation_utility(self.profile, sc), self.buyer.noise
+        z = np.array([(u[k] + pres[k]) / noise for k in u])
+        pr = np.exp(z - z.max())
+        own = sc.offer(ep.slot)
+        return float(pr[list(u).index(ep.slot)] / pr.sum()), self.profile.contribution(own.price_rel, own.attrs)
+
+    def draw(self, ep: Episode, price_rel: float, attrs: dict, sample: int = 0) -> bool:
+        """One noisy win/lose draw for any offer (same buyer mood for every policy in an episode)."""
+        return self.buyer.decide(ep.with_offer(self.profile, price_rel, attrs), sample)["choice"] == ep.slot
 
     def outcome(self, ep: Episode, i: int, sample: int = 0) -> bool:
         """Did candidate i win? One noisy draw of the true buyer on the scenario with our offer in.

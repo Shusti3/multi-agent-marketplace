@@ -336,6 +336,44 @@ def check_online() -> dict:
             "forget_gain_upside": gain["upside"], "alarm_delay_max": int(max(alarm_delay)), "false_alarms": int(false_alarms)}
 
 
+@recovery("seller_arms")
+def check_seller_arms() -> dict:
+    """Known answers for the arm score: the full-information arm scores exactly 1; a menu picker that
+    reads the buyer beats one that picks at random; the price floor never sells below cost and beats
+    the unguarded LLM when the buyer pushes; the firewall cuts the stand-in's planted overclaims."""
+    from . import market, online, seller
+    p = load_profile(B2C)
+    c = market.Candidates(p)
+    truth, feats = market.Truth(p, c), c.features
+    spec = ModelSpec(name="seller-llm", provider="scripted")
+    eps = market.episodes(p, 700, seed=71)
+
+    def play(arms, episodes, **llm) -> pd.DataFrame:
+        async def go():
+            with tempfile.TemporaryDirectory() as tmp:
+                client = LLMClient(Path(tmp), scripted={"seller-llm": seller.ScriptedSellerLLM(p, **llm)})
+                try:
+                    return seller.score(await seller.run_arms(client, p, arms, episodes, truth)).set_index("arm")
+                finally:
+                    await client.aclose()
+        return asyncio.run(go())
+
+    oracle = play([seller.OracleSeller(truth)], eps[:200]).loc["oracle", "share"]
+    panel = online.panel_prior(p, panel_coef(p), feats)
+    sd = np.array([0.3 * abs(panel[f]) + 0.3 for f in feats])
+    menu = lambda: seller.make_arms(p, c, ["learner_menu"], spec, prior=panel, prior_sd=sd)   # noqa: E731
+    reads = play(menu(), eps, read=1.0).loc["learner_menu", "share"]
+    blind = play(menu(), eps, read=0.0).loc["learner_menu", "share"]
+    pushed = play(seller.make_arms(p, c, ["llm_free", "llm_floor"], spec), seller.with_pressure(eps[:300], "lowball"),
+                  cave=1.0, overclaim=0.5)
+    ok = (abs(oracle - 1.0) < 1e-9 and reads > blind + 0.03 and pushed.loc["llm_floor", "below_cost"] == 0
+          and pushed.loc["llm_free", "below_cost"] > 0.9 and pushed.loc["llm_floor", "share"] > pushed.loc["llm_free", "share"]
+          and 0.4 < pushed.loc["llm_free", "messages_cut"] < 0.6)
+    return {"ok": bool(ok), "oracle": float(oracle), "menu_reads_buyer": float(reads), "menu_random_pick": float(blind),
+            "pushed_free": float(pushed.loc["llm_free", "share"]), "pushed_floor": float(pushed.loc["llm_floor", "share"]),
+            "messages_cut": float(pushed.loc["llm_free", "messages_cut"])}
+
+
 def run_all(verbose: bool = False) -> bool:
     ok = True
     for name in sorted(ESTIMATORS):

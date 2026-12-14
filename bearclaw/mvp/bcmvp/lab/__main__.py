@@ -45,6 +45,12 @@ def cmd_fees(a: argparse.Namespace) -> None:
               f"{100 * r['kept']:5.1f}%       {rec}")
 
 
+def cmd_sellers(a: argparse.Namespace) -> None:
+    from . import seller
+    run_dir, _ = seller.run_config(a.config)
+    print((run_dir / "sellers.md").read_text())
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -62,6 +68,9 @@ def main() -> None:
     r.add_argument("--fees", default="0,0.1,0.2,0.3")
     r.add_argument("--episodes", type=int, default=400)
     r.set_defaults(fn=cmd_fees)
+    r = sub.add_parser("sellers", help="run the four seller arms of a config and print the score tables")
+    r.add_argument("config")
+    r.set_defaults(fn=cmd_sellers)
     a = p.parse_args()
     a.fn(a)
 
