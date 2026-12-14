@@ -1,0 +1,8 @@
+experiment: q2_pilot
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 10     # 30 cases x 4 arms = 120 negotiations (~12 calls each): pilot for variance
+seed: 11
+samples: 1
+arms: [free, floor_prompt, floor_code, schedule]
+seller: {name: gemini-flash-lite, provider: openai, model: gemini-3.1-flash-lite, base_url_env: GEMINI_OPENAI_BASE_URL, api_key_env: GEMINI_API_KEY, concurrency: 4}
+buyer: {name: gemini-flash-lite-buyer, provider: openai, model: gemini-3.1-flash-lite, base_url_env: GEMINI_OPENAI_BASE_URL, api_key_env: GEMINI_API_KEY, concurrency: 4}

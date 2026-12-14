@@ -230,3 +230,9 @@ __marimo__/
 # raw datasets live outside git (see bearclaw/README.md)
 bearclaw/data/raw/
 *.parquet
+
+# bcmvp run outputs and LLM cache
+bearclaw/mvp/runs/
+bearclaw/mvp/cache/
+__pycache__/
+.pytest_cache/

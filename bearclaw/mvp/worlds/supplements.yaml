@@ -1,0 +1,26 @@
+# Vertical: third-party-tested sports supplements (candidate beachhead: trust decides, repeat purchase).
+# Brands are fictional on purpose (no model prior). Base prices are PLACEHOLDERS for relative pricing:
+# verify real price bands before quoting any absolute dollar figure.
+vertical: supplements
+label: sports supplements
+role_hint: "a recreational athlete"
+certification_label: "NSF Certified for Sport (third-party tested for banned substances)"
+repeat_purchase: high
+moq_units: 500          # placeholder: typical contract-manufacturer minimum batch, verify with sellers
+products:
+  - {sku: whey-iso-2lb, name: "Whey protein isolate, 2 lb, chocolate", base_price: 54.0}
+  - {sku: creatine-500g, name: "Creatine monohydrate powder, 500 g, unflavored", base_price: 32.0}
+  - {sku: electrolytes-30, name: "Electrolyte drink mix, 30 servings", base_price: 29.0}
+  - {sku: preworkout-30, name: "Stimulant-free pre-workout, 30 servings", base_price: 39.0}
+  - {sku: plant-protein-2lb, name: "Plant protein blend, 2 lb, vanilla", base_price: 46.0}
+brands: [Ridgeline Nutrition, Apex Fuel Labs, Northbound Sport, Clearpath Supplements, Ironleaf Performance, Summit Pure, Tidewater Athletics, Vela Sports Nutrition]
+buyer_needs:
+  - "for post-workout recovery"
+  - "that is safe for a drug-tested competition"
+  - "for daily use during marathon training"
+  - "as a gift for a friend who lifts"
+buyer_constraints:
+  - "Budget is flexible."
+  - "Try to keep it under {budget}."
+  - "It needs to arrive within a week."
+  - "Avoid anything with artificial sweeteners if possible."

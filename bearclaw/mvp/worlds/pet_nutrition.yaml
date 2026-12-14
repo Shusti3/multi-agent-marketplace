@@ -1,0 +1,24 @@
+# Vertical: specialty pet nutrition (consumable, high loyalty). Fictional brands, placeholder base prices.
+vertical: pet_nutrition
+label: specialty pet food
+role_hint: "a dog owner"
+certification_label: "Independent lab-tested every batch (results published per lot)"
+repeat_purchase: high
+moq_units: 1000
+products:
+  - {sku: grainfree-dog-12lb, name: "Grain-free salmon dry dog food, 12 lb", base_price: 58.0}
+  - {sku: senior-joint-chews-90, name: "Senior dog joint supplement chews, 90 count", base_price: 34.0}
+  - {sku: freeze-dried-cat-8oz, name: "Freeze-dried chicken cat food, 8 oz", base_price: 27.0}
+  - {sku: probiotic-dog-60, name: "Dog probiotic powder, 60 scoops", base_price: 31.0}
+  - {sku: limited-ingredient-dog-24lb, name: "Limited-ingredient lamb dog food, 24 lb", base_price: 79.0}
+brands: [Hearthpaw, Brightbowl, True Kibble Co, Meadowtail, Sprout & Bone, Oakden Pet, Lumen Pet Labs, Harborwhisker]
+buyer_needs:
+  - "for a dog with a sensitive stomach"
+  - "for an older dog with stiff joints"
+  - "for a picky cat"
+  - "to switch to something healthier"
+buyer_constraints:
+  - "Budget is flexible."
+  - "Try to keep it under {budget}."
+  - "It needs to arrive within a week."
+  - "My vet said to avoid chicken."

@@ -1,0 +1,24 @@
+# Vertical: phone accessories (commodity control: price should dominate). Fictional brands, placeholder prices.
+vertical: phone_accessories
+label: phone accessories
+role_hint: "a phone owner"
+certification_label: "Officially certified by the phone maker (MFi / Qi2 certified)"
+repeat_purchase: low
+moq_units: 2000
+products:
+  - {sku: usbc-cable-2m, name: "Braided USB-C to USB-C cable, 2 m, 100 W", base_price: 16.0}
+  - {sku: magsafe-case, name: "Clear magnetic case for the latest flagship phone", base_price: 24.0}
+  - {sku: charger-65w, name: "65 W GaN USB-C wall charger, 2 ports", base_price: 39.0}
+  - {sku: screen-protector-2pk, name: "Tempered glass screen protector, 2-pack", base_price: 13.0}
+  - {sku: power-bank-10k, name: "10,000 mAh magnetic power bank", base_price: 42.0}
+brands: [Voltaro, Corecell, Linkwell, Nimbus Gear, Arcpoint, Fluxline, Brightjack, Kestrel Tech]
+buyer_needs:
+  - "to replace one that broke"
+  - "for travel"
+  - "as a backup at the office"
+  - "for a new phone"
+buyer_constraints:
+  - "Budget is flexible."
+  - "Try to keep it under {budget}."
+  - "It needs to arrive within a week."
+  - "It has to work with fast charging."

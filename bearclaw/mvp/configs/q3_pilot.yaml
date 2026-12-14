@@ -1,0 +1,19 @@
+# Pilot on real models: 50 scenarios per vertical, 2 samples, to measure real variance before the full run.
+# Keys come from env vars. Prices are USD per 1M tokens (input, output): CHECK CURRENT PRICES before a run.
+experiment: q3_pilot
+question: q3
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 60
+seed: 11
+samples: 2
+models:
+  # Gemini through its OpenAI-compatible endpoint (works with the free key on the Mac; ~500 calls/day free)
+  - name: gemini-flash-lite
+    provider: openai
+    model: gemini-3.1-flash-lite
+    base_url_env: GEMINI_OPENAI_BASE_URL   # export GEMINI_OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
+    api_key_env: GEMINI_API_KEY
+    concurrency: 4
+  # - {name: gpt, provider: openai, model: <deployment or model id>, base_url_env: OPENAI_BASE_URL, api_key_env: OPENAI_API_KEY, price_in: 0, price_out: 0, concurrency: 32}
+  # - {name: claude, provider: anthropic, model: <model id>, base_url_env: ANTHROPIC_BASE_URL_EXP, api_key_env: ANTHROPIC_API_KEY, price_in: 0, price_out: 0, concurrency: 16}
+  # - {name: qwen-local, provider: openai, model: qwen3:8b, base_url_env: OLLAMA_OPENAI_URL, api_key_env: OLLAMA_KEY, concurrency: 2}

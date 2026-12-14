@@ -1,0 +1,8 @@
+experiment: q3_dry
+question: q3
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 150
+seed: 1
+samples: 1
+models:
+  - {name: scripted-q3, provider: scripted}

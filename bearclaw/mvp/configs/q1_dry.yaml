@@ -1,0 +1,9 @@
+# Dry run: scripted agent with known weights. Pass = analysis recovers the weights.
+experiment: q1_dry
+question: q1
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 200
+seed: 1
+samples: 1
+models:
+  - {name: scripted-q1, provider: scripted}

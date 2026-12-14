@@ -1,0 +1,8 @@
+experiment: q2_dry
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 50
+seed: 1
+samples: 1
+arms: [free, floor_prompt, floor_code, schedule]
+seller: {name: scripted-seller, provider: scripted}
+buyer: {name: scripted-buyer, provider: scripted}
