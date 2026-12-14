@@ -1,0 +1,9 @@
+# Lab smoke run, no network: scripted buyers with known tastes on the 2026 consumer profile.
+# python -m bcmvp.lab run configs/lab_smoke_b2c.yaml
+run: lab_smoke_b2c
+profile: profiles/b2c_parcel_2026.yaml
+n_scenarios: 1500
+seed: 7
+samples: 1
+models:
+  - {name: scripted, provider: scripted}
