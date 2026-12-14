@@ -1,0 +1,19 @@
+# EXPLORATORY pilot on Azure OpenAI (startup credit). Never pooled into the confirmatory data.
+# Same 150 scenarios as q1_pilot_free (seed 11), so Azure models can be compared with free Gemini.
+# Deployments are created in the Azure portal with these names: bc-strong, bc-mid.
+# Env (in ~/BearClaw/marketplace-battle-test/.env on the Mac, never in git):
+#   AZURE_OPENAI_BASE_URL=https://<resource>.openai.azure.com/openai/v1
+#   AZURE_OPENAI_API_KEY=<key>
+# Cloud sessions cannot reach *.azure.com, so this runs on the Mac (API calls only, no local model).
+experiment: q1_pilot_azure
+question: q1
+design: 2
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 50       # 150 decisions per model
+seed: 11
+samples: 1
+models:
+  - {name: azure-strong, provider: openai, model: bc-strong, base_url_env: AZURE_OPENAI_BASE_URL,
+     api_key_env: AZURE_OPENAI_API_KEY, concurrency: 8, reasoning: "provider default"}
+  - {name: azure-mid, provider: openai, model: bc-mid, base_url_env: AZURE_OPENAI_BASE_URL,
+     api_key_env: AZURE_OPENAI_API_KEY, concurrency: 8, reasoning: "provider default"}
