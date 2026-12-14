@@ -22,6 +22,7 @@ Each step was added on top of the previous one, with its own tests and its own c
 |---|---|---|---|
 | 0 | Foundation: profile-driven scenarios, scripted buyers with known tastes, runner, estimator | `lab/profile.py`, `scenario.py`, `buyers.py`, `run.py`, `estimate.py` | `tests/test_lab_foundation.py` |
 | 1 | Measurement quality: A/A noise floor, one declared primary metric, Holm for the rest, a known-answer check for every estimator, run ledger | `lab/quality.py`, `recovery.py`, `ledger.py`, `report.py` | `tests/test_lab_quality.py` |
+| 2 | More information per call: second choice, stated switch price, token probabilities (probe mode), audited reasons on 15% of calls | `lab/scenario.py`, `run.py`, `estimate.py`, `reasons.py`, `core/llm.py` (logprobs) | `tests/test_lab_rich.py` |
 
 ## How to run
 
@@ -127,6 +128,60 @@ metric fixed up front, a run with 30 numbers always "finds" something.
 **Smoke run** (1,500 scenarios, 2 calls each, scripted): primary = free returns, worth 5.9% of price
 [5.1%, 6.5%]; A/A flip rate 28.3% [26.1%, 30.7%]; noise floor for free returns 1.4 points.
 
+## Step 2. More information per call
+
+**What it is.** One call used to give one fact (which offer won). Now a call gives up to four, at the
+cost of about 20 extra output tokens.
+
+| Extra | What the buyer is asked | What it is used for |
+|---|---|---|
+| Second choice | "what you would pick if your first choice did not exist" | a second observation from the same call (`estimate.long_rows(depth=2)`) |
+| Switch price | "the highest price at which you would still pick your first choice over your second" | what the model SAYS its limit is; compared with what it DOES in steps 4 and 9 |
+| Probabilities | probe mode: answer with one letter, the lab reads the token probabilities | the whole probability vector from one call (`run.probe_probs`) |
+| Reason | one sentence, on 15% of calls (`reason_share`) | audited for invented numbers and false advantages; never used as the measurement |
+
+**Why.** Each call costs the same whether we keep one fact or four. More facts per call means fewer
+calls for the same precision, or tighter intervals for the same money.
+
+**How it works.**
+- `scenario.reply_format` has three formats: plain (choice only), rich (choice, second, switch price,
+  and a reason for the audited share), probe (one character).
+- `run.parse_decision` keeps a valid first choice even when the optional fields are sloppy (a second
+  equal to the first is dropped; "$41.20" is read as 41.2).
+- **Second choice.** `long_rows(depth=2)` adds a second stage: the second choice among what is left
+  after removing the first (not added after "buy nothing"). `estimate.rank_consistency` tests whether
+  the second choice follows the same tastes as the first. If not, second choices are left out and
+  the report says so (`value_table_ranked`).
+- **Probe mode.** Models listed under `probe_models:` get a one-letter prompt. With
+  `extra: {logprobs: true, top_logprobs: 8}` in the model entry, `core/llm.py` returns the top
+  alternatives of the first output token and the lab turns them into a probability per offer. The
+  logit takes probabilities as the outcome directly. The report prints how much probability sat on
+  valid letters. If the provider returns no probabilities, the letter is kept as an ordinary choice.
+  Limits: providers that do not expose token probabilities (Anthropic) cannot be probed, and probe
+  mode is a no-thinking answer, so its weights must be compared with normal mode before use
+  (`estimate.compare_groups`). Not yet tried against a real provider.
+- **Reactivity check.** `rich_share: 0.8` leaves 20% of scenarios on the plain format.
+  `compare_groups` then tests whether asking for more changed the first choice itself.
+- **Reason audit** (`reasons.py`): invented number = a number that is not in the prompt and is not a
+  price gap; false advantage = the reason leans on a field where the chosen offer is strictly the
+  worst shown. Keyword based: read flagged rows before quoting a rate.
+- **By buyer type.** `estimate.segment_tables` gives a value table per buyer type. This is the first
+  "persona" output: what each kind of buyer pays for.
+
+**Checks against a known answer** (`python -m bcmvp.lab selfcheck`).
+- `rank_consistency`: a consistent buyer passes and second choices cut the standard error by 1.31x
+  (as much as 1.7x the calls); a buyer with a sloppy second choice is caught (sharpness 0.15).
+- `probe_probabilities`: 300 scenarios pin every price equivalent to the truth (error below 0.001
+  points), because probabilities carry no sampling noise.
+- `compare_groups`: no false alarm between two samples of the same buyers; price hunters vs risk
+  averse buyers are told apart on 4 fields.
+- `reason_audit`: truthful reasons pass (0.1% flagged); planted invented numbers and false
+  advantages are all caught.
+
+**Smoke run** (scripted): probe model gives free returns +6.1% [5.4%, 6.5%] from 1,500 calls, the
+normal model +5.9% [5.1%, 6.5%] from 3,000. By buyer type: free returns is worth 18.2% to the risk
+averse and 1.5% to the price hunter; a 7-day price lock is worth 9.7% to the planner.
+
 ## Self-corrections during the build
 
 Things that were wrong or weak in the first version of a step and were fixed while building.
@@ -139,3 +194,13 @@ Things that were wrong or weak in the first version of a step and were fixed whi
    on the same prompt disagreed 60% of the time, which would drown every twin test. The profile's
    noise scale is now 0.3 (about 30% disagreement) and `Profile.true_coef` gives what the logit
    should estimate (weights / noise).
+3. **A profile gap that the reason audit exposed (step 2).** The audit flagged 9% of truthful reasons
+   as "false advantage" because the profile did not say that fewer delivery days is better. A number
+   attribute now must state `better: higher` or `better: lower`, or the profile does not load.
+   Keyword matching was also too loose ("price lock" counted as talk about price); attributes now
+   carry explicit `keywords` and matched phrases are removed before looking for price words.
+4. **Second choices do not pool across buyer types (step 2).** The plan said "second choice is worth
+   2x the sample". True inside one buyer type (1.7x measured). Pooled over types the consistency
+   check fails (sharpness 0.84): a mix of tastes is not one logit, and second choices there bias the
+   weights. The pooled table now uses first choices only, and second choices are used in the
+   per-buyer-type tables, where samples are small and the gain matters most.

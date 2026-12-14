@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import estimate, quality
+from . import estimate, quality, reasons
 from .run import load_run
 
 
@@ -18,20 +18,47 @@ def _pct(v: float) -> str:
     return "n/a" if v is None or pd.isna(v) else f"{100 * v:+.1f}%"
 
 
+def switch_price_stats(scenarios: list, decisions: list[dict]) -> dict:
+    """How usable the stated switch prices are: share answered, and share that contradict the choice
+    (a "highest price I would still pay" below the price just accepted)."""
+    by_id = {sc.scenario_id: sc for sc in scenarios}
+    asked = [d for d in decisions if by_id[d["scenario_id"]].meta.get("rich") and d.get("choice") not in (None, "NONE")
+             and not d.get("probe")]
+    got = [d for d in asked if d.get("switch_price")]
+    below = [d for d in got if d["switch_price"] < by_id[d["scenario_id"]].offer(d["choice"]).price - 0.005]
+    return {"asked": len(asked), "answered": len(got) / len(asked) if asked else float("nan"),
+            "below_price": len(below) / len(got) if got else float("nan")}
+
+
 def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
     profile, scenarios, decisions, manifest = load_run(run_dir)
-    df = estimate.long_rows(profile, scenarios, decisions)
     primary = manifest.get("primary") or {}
     out = {"run": manifest["run"], "profile": profile.name, "primary": dict(primary), "models": {}, "manifest": manifest}
-    feats = estimate.usable(df, profile.features())
-    for model, g in df.groupby("model"):
-        t = quality.secondary(estimate.value_table(profile, g, reps=reps), primary.get("term"))
-        floor = quality.noise_floor(g, feats, reps=floor_reps)
-        t["noise_floor"] = t["term"].map(floor)
-        out["models"][model] = {"table": t, "n_decisions": int(t.attrs.get("n_decisions", g["decision_id"].nunique())),
-                                "parse_ok": float(g.groupby("decision_id")["parse_ok"].first().mean())}
+    for model in sorted({d["model"] for d in decisions}):
+        dm = [d for d in decisions if d["model"] == model]
+        t, rank = estimate.value_table_ranked(profile, scenarios, dm, reps=reps)
+        df2 = estimate.long_rows(profile, scenarios, dm, depth=t.attrs["depth"])
+        feats = estimate.usable(df2, profile.features())
+        t = quality.secondary(t, primary.get("term"))
+        t["noise_floor"] = t["term"].map(quality.noise_floor(df2, feats, reps=floor_reps))
+        s1 = df2[df2["stage"] == 1]
+        v = {"table": t, "n_decisions": int(s1["decision_id"].nunique()), "depth": int(df2["stage"].max()),
+             "rank": {k: rank[k] for k in ("ok", "scale")}, "probe": bool(s1["probe"].max()),
+             "parse_ok": float(s1.groupby("decision_id")["parse_ok"].first().mean()),
+             "switch": switch_price_stats(scenarios, dm)}
+        if s1["probe"].max():
+            v["prob_mass"] = float(pd.Series([d.get("prob_mass") for d in dm if d.get("prob_mass") is not None]).mean())
+        ok1 = s1[s1["parse_ok"] == 1]
+        v["segments"] = {seg: tc[0].assign(depth=tc[0].attrs["depth"]) for seg, tc in
+                         estimate.segment_tables(profile, scenarios, dm, reps=max(40, reps // 2)).items()}
+        if ok1["rich"].nunique() == 2 and not v["probe"]:    # did asking for more change the first choice?
+            v["reactivity"] = estimate.compare_groups(ok1, feats, ok1["rich"] == 1, labels=("rich", "plain"))
+        out["models"][model] = v
     if manifest.get("samples", 1) >= 2:
-        out["aa"] = quality.aa_agreement(decisions)
+        aa = quality.aa_agreement([d for d in decisions if not d.get("probe")])
+        if len(aa):
+            out["aa"] = aa
+    out["reasons"] = reasons.audit(profile, scenarios, decisions)
     if primary.get("module") == "choice":
         out["primary"]["value"] = {
             m: [float(r[k]) for k in ("price_equiv", "pe_lo", "pe_hi")]
@@ -62,8 +89,17 @@ def markdown(rep: dict) -> str:
         lines.append("")
     for model, v in rep["models"].items():
         t = v["table"]
+        if v["probe"]:
+            how = (f"Probe mode: one letter per call, read through token probabilities (on average "
+                   f"{100 * v.get('prob_mass', float('nan')):.0f}% of the probability sat on a valid letter).")
+        elif v["depth"] == 2:
+            how = (f"First and second choices are both used (the second choice follows the same tastes: "
+                   f"sharpness ratio {v['rank']['scale']:.2f}).")
+        else:
+            how = ("First choices only" + ("." if pd.isna(v["rank"]["scale"]) else
+                   f": second choices FAILED the consistency check (sharpness ratio {v['rank']['scale']:.2f}) and were left out."))
         lines += [f"## Value of each offer field: `{model}`", "",
-                  f"{v['n_decisions']} decisions, {100 * v['parse_ok']:.1f}% parsed. Price equivalent = % of price; "
+                  f"{v['n_decisions']} decisions, {100 * v['parse_ok']:.1f}% parsed. {how} Price equivalent = % of price; "
                   "noise floor = how far two random halves of this same run land apart (95th percentile); "
                   "p (Holm) corrects the secondary fields for multiple looks.", "",
                   "| field | role | weight | price equivalent | 95% interval | noise floor | p (Holm) |", "|---|---|---|---|---|---|---|"]
@@ -74,6 +110,37 @@ def markdown(rep: dict) -> str:
             ph = "" if pd.isna(r["p_holm"]) else f"{r['p_holm']:.3f}"
             lines.append(f"| {r['term']} | {r['role']} | {r['coef']:.2f} | {_pct(r['price_equiv'])} | "
                          f"[{_pct(r['pe_lo'])}, {_pct(r['pe_hi'])}] | {_pct(r['noise_floor']).lstrip('+')} | {ph} |")
+        lines.append("")
+        if v.get("segments"):
+            segs = v["segments"]
+            terms = [x for x in t["term"] if x != "ln_price_rel"]
+            lines += ["Price equivalent by buyer type (what each kind of buyer pays for; * = second choices used):", "",
+                      "| field | " + " | ".join(f"{k}{'*' if int(tb['depth'].iloc[0]) == 2 else ''}" for k, tb in segs.items()) + " |",
+                      "|---|" + "---|" * len(segs)]
+            for term in terms:
+                cells = []
+                for tb in segs.values():
+                    r = tb[tb["term"] == term]
+                    cells.append("" if r.empty else f"{_pct(r['price_equiv'].iloc[0])} [{_pct(r['pe_lo'].iloc[0])}, {_pct(r['pe_hi'].iloc[0])}]")
+                lines.append(f"| {term} | " + " | ".join(cells) + " |")
+            lines.append("")
+        sw = v["switch"]
+        if sw["asked"]:
+            lines += [f"Stated switch price: answered in {100 * sw['answered']:.0f}% of {sw['asked']} purchases; "
+                      f"{100 * sw['below_price']:.1f}% of the answers are below the price just accepted (self-contradiction).", ""]
+        if "reactivity" in v:
+            r = v["reactivity"]
+            flagged = ", ".join(r[r["differs"]]["term"]) or "none"
+            lines += [f"Does asking for more change the choice? Rich vs plain reply format "
+                      f"({r.attrs['n'][0]} vs {r.attrs['n'][1]} decisions): fields whose weight differs = {flagged}.", ""]
+    rs = rep.get("reasons") or {}
+    if rs and len(rs["rates"]):
+        lines += ["## Reason audit (the share of decisions that were asked for a reason)", "",
+                  "| model | audited | invented number | false advantage |", "|---|---|---|---|"]
+        for _, r in rs["rates"].iterrows():
+            lines.append(f"| {r['model']} | {int(r['audited'])} | {100 * r['invented_number']:.1f}% "
+                         f"[{100 * r['invented_number_lo']:.1f}%, {100 * r['invented_number_hi']:.1f}%] | "
+                         f"{100 * r['false_advantage']:.1f}% [{100 * r['false_advantage_lo']:.1f}%, {100 * r['false_advantage_hi']:.1f}%] |")
         lines.append("")
     return "\n".join(lines)
 

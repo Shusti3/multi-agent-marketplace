@@ -63,6 +63,8 @@ class LLMResult:
     error: str | None = None
     attempts: int = 1  # tries made (1 = no retry)
     status: int | None = None  # HTTP status of the last try (None for scripted agents and transport errors)
+    logprobs: list | None = None  # [[token, logprob], ...] of the FIRST output token, only when the model
+    # spec asks for them (extra: {logprobs: true, top_logprobs: n}) and the provider returns them (lab probe mode)
 
 
 class Meter:
@@ -279,13 +281,15 @@ class LLMClient:
                         text = await text
                     return LLMResult(text, 0, 0, 0.0, time.monotonic() - t0, False, attempts=attempt)
                 if spec.provider == "openai":
-                    text, ti, to = await self._openai(spec, messages)
+                    out = await self._openai(spec, messages)
                 elif spec.provider == "anthropic":
-                    text, ti, to = await self._anthropic(spec, messages)
+                    out = await self._anthropic(spec, messages)
                 else:
                     raise ValueError(f"unknown provider {spec.provider}")
+                text, ti, to = out[:3]
                 usd = ti / 1e6 * spec.price_in + to / 1e6 * spec.price_out
-                return LLMResult(text, ti, to, usd, time.monotonic() - t0, False, attempts=attempt, status=200)
+                return LLMResult(text, ti, to, usd, time.monotonic() - t0, False, attempts=attempt, status=200,
+                                 logprobs=out[3] if len(out) > 3 else None)
             except EmptyReply as e:
                 last, status = f"EmptyReply: {e}"[:500], 200
                 break
@@ -336,7 +340,14 @@ class LLMClient:
         if not text.strip():
             raise EmptyReply(f"finish_reason={data['choices'][0].get('finish_reason')}")
         usage = data.get("usage") or {}
-        return text, int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
+        ti, to = int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
+        if not spec.extra.get("logprobs"):
+            return text, ti, to
+        try:  # top alternatives of the first output token; absent when the provider ignores the request
+            top = data["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
+            return text, ti, to, [[t["token"], float(t["logprob"])] for t in top]
+        except (KeyError, IndexError, TypeError):
+            return text, ti, to, None
 
     async def _anthropic(self, spec: ModelSpec, messages: list[dict]) -> tuple[str, int, int]:
         base = os.environ.get(spec.base_url_env, "https://api.anthropic.com").rstrip("/")

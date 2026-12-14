@@ -106,6 +106,89 @@ def check_noise_floor() -> dict:
             "inside_share": inside / total, "floor_shrinks": float((floor_small > floor).mean())}
 
 
+@recovery("rank_consistency")
+def check_rank() -> dict:
+    """A consistent buyer passes and its second choices shrink the error; a buyer whose second choice
+    is sloppy is caught, so its second choices are not pooled."""
+    from .buyers import ScriptedBuyer
+    p = load_profile(B2C)
+    sc = one_type(p, 1500, seed=31)
+    feats = p.features()
+    good = simulate(p, sc)
+    d1, d2 = estimate.long_rows(p, sc, good, depth=1), estimate.long_rows(p, sc, good, depth=2)
+    se1, se2 = estimate.fit(d1, feats)["se"], estimate.fit(d2, feats)["se"]
+    gain = float(np.mean([se1[f] / se2[f] for f in feats if f != "none"]))      # > 1: second choices add information
+    sloppy = simulate(p, sc, agents={"scripted": ScriptedBuyer(p, second_noise=2.0)})
+    bad = estimate.rank_consistency(estimate.long_rows(p, sc, sloppy, depth=2), feats)
+    ok = estimate.rank_consistency(d2, feats)
+    return {"ok": bool(ok["ok"] and not bad["ok"] and gain > 1.15), "se_gain": gain, "scale_good": ok["scale"],
+            "scale_sloppy": bad["scale"]}
+
+
+@recovery("compare_groups")
+def check_compare() -> dict:
+    """Two samples of the same buyers do not differ; price hunters vs risk averse buyers do."""
+    p = load_profile(B2C)
+    feats = p.features()
+    same = one_type(p, 2000, seed=32)
+    d = estimate.long_rows(p, same, simulate(p, same))
+    half = d["scenario_id"].isin({s.scenario_id for s in same[:1000]})
+    null = estimate.compare_groups(d, feats, half)
+    mixed = one_type(p, 1000, seed=33, btype="price_hunter") + one_type(p, 1000, seed=34, btype="risk_averse")
+    d = estimate.long_rows(p, mixed, simulate(p, mixed))
+    alt = estimate.compare_groups(d, feats, d["buyer_type"] == "price_hunter")
+    return {"ok": bool(not null["differs"].any() and alt.set_index("term").loc["free_returns", "differs"]),
+            "null_flags": int(null["differs"].sum()), "real_flags": int(alt["differs"].sum())}
+
+
+@recovery("probe_probabilities")
+def check_probe() -> dict:
+    """Probe mode: with exact probabilities, 300 scenarios pin the price equivalents to the truth."""
+    p = load_profile(B2C)
+    sc = one_type(p, 300, seed=35)
+    spec = ModelSpec(name="scripted", provider="scripted")
+
+    async def go() -> list[dict]:
+        with tempfile.TemporaryDirectory() as tmp:
+            client = LLMClient(Path(tmp), scripted=scripted_agents(p, [spec]))
+            try:
+                return await run_decisions(client, p, sc, [spec], 1, probe_models={"scripted"})
+            finally:
+                await client.aclose()
+
+    rows = asyncio.run(go())
+    pe = estimate.clogit.price_equivalents(estimate.fit(estimate.long_rows(p, sc, rows), p.features())["coef"])
+    truth = true_pe(p)
+    err = max(abs(pe[f] - truth[f]) for f in truth)
+    return {"ok": bool(err < 0.002 and all(r["probe"] == 1 for r in rows)), "max_error_points": float(err)}
+
+
+@recovery("reason_audit")
+def check_reasons() -> dict:
+    """Truthful scripted reasons pass; a planted invented number and a planted false advantage are caught."""
+    from . import reasons
+    p = load_profile(B2C)
+    sc = [s for s in generate(p, 3000, seed=36, reason_share=1.0)][:1500]
+    rows = simulate(p, sc)
+    clean = reasons.audit(p, sc, rows)["rates"].iloc[0]
+    planted, by_id = [], {s.scenario_id: s for s in sc}
+    for r in rows[:400]:
+        s = by_id[r["scenario_id"]]
+        if r["choice"] in (None, "NONE"):
+            continue
+        worst = [a.name for a in p.attributes if reasons.strictly_worst(p, s, r["choice"], a.name)]
+        text = "It was rated 4.87 stars."                         # 4.87 is nowhere in the prompt
+        if worst:
+            text += f" Best {p.attr(worst[0]).label}."
+        planted.append({**r, "reason": text, "_worst": bool(worst)})
+    res = reasons.audit(p, sc, planted)
+    rate = res["rates"].iloc[0]
+    caught = float(res["rows"]["has_false"].sum()) / max(1, sum(x["_worst"] for x in planted))
+    return {"ok": bool(clean["invented_number"] == 0 and clean["false_advantage"] < 0.02
+                       and rate["invented_number"] == 1.0 and caught > 0.99),
+            "clean_false_rate": float(clean["false_advantage"]), "planted_caught": caught}
+
+
 def run_all(verbose: bool = False) -> bool:
     ok = True
     for name in sorted(ESTIMATORS):

@@ -51,6 +51,9 @@ def recovery(name: str) -> Callable:
     return wrap
 
 
+ESTIMATORS.setdefault("probe_probabilities", {})["fn"] = "run.probe_probs"   # lives in run.py (no import cycle)
+
+
 def missing_recovery() -> list[str]:
     return sorted(k for k, v in ESTIMATORS.items() if "fn" in v and "recovery" not in v)
 

@@ -51,6 +51,16 @@ class Attribute:
     cost_per_unit: float = 0.0      # num: cost per unit of (value - base)
     cost_term: str | None = None    # hand the level to CostModel under this term name instead
     seller_controls: bool = True    # False = a fact about the seller, not a lever (e.g. region)
+    keywords: list = field(default_factory=list)   # words that show a written reason talks about this field
+    better: str = "higher"          # which way is better for the buyer: higher | lower (cat: later level = higher)
+
+    def rank(self, v: Any) -> float:
+        """How good a level is for the buyer (bigger = better), for the reason audit and screening rules."""
+        r = float(self.levels.index(v)) if self.kind == "cat" else float(v)
+        return r if self.better == "higher" else -r
+
+    def words(self) -> list[str]:
+        return [w.lower() for w in (self.keywords or [self.label])]
 
     def features(self) -> list[str]:
         if self.kind == "cat":
@@ -187,6 +197,8 @@ def _attribute(d: dict) -> Attribute:
     base = d.get("base", levels[0])
     if base not in levels:
         raise ValueError(f"attribute {d['name']}: base {base!r} is not one of its levels")
+    if kind == "num" and d.get("better") not in ("higher", "lower"):
+        raise ValueError(f"attribute {d['name']}: a number needs `better: higher` or `better: lower`")
     known = {f.name for f in Attribute.__dataclass_fields__.values()}
     extra = set(d) - known
     if extra:

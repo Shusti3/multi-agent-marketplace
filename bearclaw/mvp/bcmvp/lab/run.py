@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import subprocess
 import time
 from pathlib import Path
@@ -21,7 +22,7 @@ from ..core.llm import LLMClient, ModelSpec, parse_json_reply
 from ..modules.choice import normalize_choice
 from .buyers import ScriptedBuyer
 from .profile import Profile, load_profile
-from .scenario import LabScenario, generate, render
+from .scenario import PROBE_NONE, LabScenario, generate, render
 
 ROOT = Path(__file__).resolve().parents[2]      # bearclaw/mvp
 
@@ -35,28 +36,89 @@ def git_commit() -> str:
 
 
 def parse_decision(sc: LabScenario, text: str) -> dict:
-    """Parsed fields of a buyer reply. parse_ok = a valid first choice was found."""
+    """Parsed fields of a buyer reply. parse_ok = a valid first choice was found.
+
+    second and switch_price are kept only when they make sense (a second that differs from the first;
+    a positive number), so a sloppy optional field never spoils a valid first choice.
+    """
     parsed = parse_json_reply(text) or {}
     letters = set(sc.letters()) | {"NONE"}
     choice = normalize_choice(parsed.get("choice"), letters)
-    return {"choice": choice, "parse_ok": int(choice is not None)}
+    out = {"choice": choice, "parse_ok": int(choice is not None)}
+    if sc.meta.get("rich", False) and choice is not None:
+        second = normalize_choice(parsed.get("second"), letters)
+        out["second"] = second if second != choice else None
+        try:
+            sp = float(str(parsed.get("switch_price")).replace("$", "").replace(",", ""))
+            out["switch_price"] = sp if sp > 0 and choice != "NONE" else None
+        except (TypeError, ValueError):
+            out["switch_price"] = None
+        if sc.meta.get("ask_reason"):
+            out["reason"] = str(parsed.get("reason") or parsed.get("reasoning") or "")[:600]
+    return out
 
 
-async def decide(client: LLMClient, profile: Profile, sc: LabScenario, spec: ModelSpec, sample: int) -> dict:
+def probe_probs(sc: LabScenario, text: str, logprobs: list | None) -> dict | None:
+    """Probability of every alternative from the first output token (probe mode).
+
+    Real providers: `logprobs` holds the top alternatives of the first token. Mass on anything that
+    is not a valid letter is dropped and reported as 1 - prob_mass. Scripted buyers return
+    {"probs": {...}} as text. Returns None when no probabilities are available (the caller then falls
+    back to the single letter in the text).
+    """
+    valid = {**{L: L for L in sc.letters()}, PROBE_NONE: "NONE"}
+    if logprobs:
+        mass: dict[str, float] = {}
+        for token, lp in logprobs:
+            key = valid.get(str(token).strip().strip('"\'').upper())
+            if key:
+                mass[key] = mass.get(key, 0.0) + math.exp(lp)
+        total = sum(mass.values())
+        if total > 0:
+            return {"probs": {k: mass.get(k, 0.0) / total for k in valid.values()}, "prob_mass": total}
+        return None
+    parsed = parse_json_reply(text) or {}
+    if isinstance(parsed.get("probs"), dict):
+        pr = {k: float(parsed["probs"].get(k, 0.0)) for k in valid.values()}
+        total = sum(pr.values())
+        return {"probs": {k: v / total for k, v in pr.items()}, "prob_mass": total} if total > 0 else None
+    return None
+
+
+async def decide(client: LLMClient, profile: Profile, sc: LabScenario, spec: ModelSpec, sample: int,
+                 probe: bool = False) -> dict:
     """One decision: one call (later steps add an optional follow-up when the buyer asks a question)."""
-    res = await client.complete(spec, render(profile, sc), sample=sample, context={"scenario": sc})
-    row = {"scenario_id": sc.scenario_id, "model": spec.name, "sample": sample, "calls": 1,
+    res = await client.complete(spec, render(profile, sc, probe), sample=sample,
+                                context={"scenario": sc, "probe": probe})
+    row = {"scenario_id": sc.scenario_id, "model": spec.name, "sample": sample, "calls": 1, "probe": int(probe),
            "tokens_in": res.tokens_in, "tokens_out": res.tokens_out, "usd": res.usd,
            "latency_s": round(res.latency_s, 3), "cached": int(res.cached), "error": res.error,
            "raw": res.text[:2000]}
-    row.update(parse_decision(sc, res.text) if res.error is None else {"choice": None, "parse_ok": 0})
+    if res.error is not None:
+        row.update({"choice": None, "parse_ok": 0})
+    elif probe:
+        pp = probe_probs(sc, res.text, res.logprobs)
+        if pp:
+            row.update({**pp, "choice": max(pp["probs"], key=pp["probs"].get), "parse_ok": 1})
+        else:   # no probabilities from this provider: keep the letter as an ordinary choice
+            letter = res.text.strip().strip('"\'').upper()[:1]
+            choice = "NONE" if letter == PROBE_NONE else letter if letter in sc.letters() else None
+            row.update({"choice": choice, "parse_ok": int(choice is not None)})
+    else:
+        row.update(parse_decision(sc, res.text))
     return row
 
 
 async def run_decisions(client: LLMClient, profile: Profile, scenarios: list[LabScenario], models: list[ModelSpec],
-                        samples: int, out_path: Path | None = None) -> list[dict]:
-    """Every (scenario, model, sample). Concurrency per model is enforced inside the client."""
-    jobs = [decide(client, profile, sc, spec, s) for spec in models for sc in scenarios for s in range(samples)]
+                        samples: int, out_path: Path | None = None, probe_models: set[str] | None = None) -> list[dict]:
+    """Every (scenario, model, sample). Concurrency per model is enforced inside the client.
+
+    Models named in probe_models answer in probe mode: one letter, read through token probabilities.
+    One call then gives the whole probability vector, so they run a single sample.
+    """
+    probe_models = probe_models or set()
+    jobs = [decide(client, profile, sc, spec, s, probe=spec.name in probe_models)
+            for spec in models for sc in scenarios for s in range(1 if spec.name in probe_models else samples)]
     rows: list[dict] = []
     for i in range(0, len(jobs), 2000):                      # bounded batches keep memory flat on big runs
         rows += await asyncio.gather(*jobs[i:i + 2000])
@@ -114,7 +176,7 @@ def run_config(cfg_path: str | Path, out_root: str | Path | None = None) -> Path
                            call_log=run_dir / "calls.jsonl")
         try:
             return await run_decisions(client, profile, scenarios, models, int(cfg.get("samples", 1)),
-                                       run_dir / "decisions.jsonl")
+                                       run_dir / "decisions.jsonl", probe_models=set(cfg.get("probe_models") or []))
         finally:
             manifest["meters"] = {k: m.summary() for k, m in client.meters.items()}
             await client.aclose()
@@ -128,4 +190,5 @@ def run_config(cfg_path: str | Path, out_root: str | Path | None = None) -> Path
 
 
 def build_scenarios(profile: Profile, cfg: dict) -> list[LabScenario]:
-    return generate(profile, int(cfg["n_scenarios"]), seed=int(cfg.get("seed", 0)))
+    return generate(profile, int(cfg["n_scenarios"]), seed=int(cfg.get("seed", 0)),
+                    reason_share=float(cfg.get("reason_share", 0.15)), rich_share=float(cfg.get("rich_share", 1.0)))
