@@ -1,0 +1,7 @@
+# Canary smoke run, no network. For a real model: same file with a real entry under models
+# (the canary always asks again; it never reads old answers from the cache).
+# python -m bcmvp.lab canary run configs/lab_canary_smoke.yaml
+profile: profiles/b2c_parcel_2026.yaml
+samples: 4
+models:
+  - {name: scripted, provider: scripted}

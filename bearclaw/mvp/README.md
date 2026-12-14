@@ -164,3 +164,11 @@ Set env vars named in the config (`GEMINI_API_KEY` + `GEMINI_OPENAI_BASE_URL`, `
   continuous tiers vs a plain pre-order discount, with and without a real batch cost saving. On the assumed
   inputs: a threshold loses 56% at thin traffic, tiers are neutral there, and tiers never beat a plain
   pre-order discount; the value comes from the cost curve, not from the group feature.
+
+## The lab ("design 3")
+
+A separate research stream in `bcmvp/lab/`, documented step by step in [LAB.md](LAB.md): market
+profiles (B2C, B2B, 2030 what-ifs), measurement-quality guards, challenge twins, online learner,
+seller arms, belief box, interpretability report, reality anchor and canary. It does not change the
+locked H1/H2 experiment. `python -m bcmvp.lab selfcheck` runs every estimator against a known answer.
+

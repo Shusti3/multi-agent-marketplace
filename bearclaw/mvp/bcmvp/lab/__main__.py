@@ -76,6 +76,42 @@ def cmd_interpret(a: argparse.Namespace) -> None:
     print(interpret.write(a.run_dir)["markdown"])
 
 
+def cmd_anchor(a: argparse.Namespace) -> None:
+    import json
+    from pathlib import Path
+
+    from . import anchor
+    if a.action == "export":
+        out, pack = anchor.export(a.run_dir, n=a.n, model=a.model)
+        print(f"panel pack {pack['sha']}: {len(pack['items'])} scenarios x 2 orders, predictions of `{pack['model']}`\n"
+              f"send:    {out / 'panel_pack.md'}\nfill in: {out / 'panel_results_template.tsv'}\n"
+              f"then:    python -m bcmvp.lab anchor score {a.run_dir} <filled results.tsv>")
+        return
+    if not a.results:
+        raise SystemExit("anchor score needs the filled results file")
+    pack = json.loads((Path(a.run_dir) / "anchor" / "panel_pack.json").read_text())
+    t = anchor.score(pack, anchor.read_results(a.results))
+    md = anchor.score_markdown(pack, t)
+    (Path(a.run_dir) / "anchor" / "panel_score.md").write_text(md)
+    print(md)
+
+
+def cmd_canary(a: argparse.Namespace) -> None:
+    import yaml
+
+    from . import canary
+    from .profile import load_profile
+    from .run import ROOT
+    if a.action == "freeze":
+        print(f"frozen: {canary.freeze(load_profile(ROOT / a.target))}")
+        return
+    for e in canary.run(yaml.safe_load((ROOT / a.target).read_text())):
+        print(canary.markdown(e, (lambda prev: canary.compare(prev, e) if prev else None)(canary.previous(e))))
+        if e["provider"] != "scripted" or a.ledger:      # real-model canary runs always enter the ledger
+            print("ledger: appended" if canary.append(e) else "ledger: already there")
+        print()
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -109,6 +145,18 @@ def main() -> None:
     r = sub.add_parser("interpret", help="eight readings of how the buyer agents of a run decide (writes interpret.md)")
     r.add_argument("run_dir")
     r.set_defaults(fn=cmd_interpret)
+    r = sub.add_parser("anchor", help="reality anchor: export the sharpest scenarios for the buyer-agent panel, then score its answers")
+    r.add_argument("action", choices=["export", "score"])
+    r.add_argument("run_dir")
+    r.add_argument("results", nargs="?", help="score: the filled results TSV")
+    r.add_argument("--n", type=int, default=20)
+    r.add_argument("--model", default=None, help="whose predictions to test (default: first model of the run)")
+    r.set_defaults(fn=cmd_anchor)
+    r = sub.add_parser("canary", help="frozen 50-scenario set: `freeze <profile file>` once, `run <config>` per model version")
+    r.add_argument("action", choices=["freeze", "run"])
+    r.add_argument("target", help="freeze: a profile file; run: a config with profile, models, samples")
+    r.add_argument("--ledger", action="store_true", help="append to ledger/canary.jsonl even for a scripted run")
+    r.set_defaults(fn=cmd_canary)
     a = p.parse_args()
     a.fn(a)
 

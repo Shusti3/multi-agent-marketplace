@@ -537,6 +537,90 @@ def check_screening() -> dict:
     return {"ok": bool(ok), "b2b_screens": str(found["b2b"]), "b2c_screens": len(found["b2c"])}
 
 
+def panel_answers(pack: dict, by_id: dict, agents: dict) -> list[dict]:
+    """Answers of stand-in panel agents to a pack. An agent is fn(scenario, order, call number) -> store."""
+    rows = []
+    for name, fn in agents.items():
+        for it in pack["items"]:
+            for k, order in enumerate(("fwd", "rev")):
+                rows.append({"scenario_id": it["scenario_id"], "order": order, "agent": name,
+                             "picked": fn(by_id[it["scenario_id"]], order, k)})
+    return rows
+
+
+@recovery("panel_hit_rate")
+def check_panel() -> dict:
+    """Three stand-in panel agents with known behaviour answer a 60-scenario pack:
+    one with the lab model's tastes (must be "predicted", near the if-right rate), one that guesses
+    (must not be), one that always takes the first store listed (no pick survives both orders)."""
+    import random
+
+    from . import anchor
+    from .buyers import ScriptedBuyer
+    p = load_profile(B2C)
+    sc = generate(p, 1500, seed=71, presentation=PLAIN)
+    pack = anchor.make_pack(p, sc, simulate(p, sc), "scripted", n=60)
+    by_id = {s.scenario_id: s for s in sc}
+    buyer, rng = ScriptedBuyer(p), random.Random(7)
+
+    def same_tastes(s, order, k):
+        c = buyer.decide(s, 10 + k)["choice"]                 # a new call each time: its own randomness
+        return "NONE" if c == "NONE" else s.offer(c).seller
+
+    t = anchor.score(pack, panel_answers(pack, by_id, {
+        "same": same_tastes, "guess": lambda s, order, k: rng.choice(s.offers).seller,
+        "first": lambda s, order, k: (s.offers[0] if order == "fwd" else s.offers[-1]).seller})).set_index("agent")
+    ok = (t.loc["same", "verdict"] == "predicted" and abs(t.loc["same", "hit"] - t.loc["same", "if_right"]) < 0.12
+          and t.loc["guess", "verdict"] != "predicted" and t.loc["first", "verdict"] == "no consistent picks"
+          and t.loc["first", "first_listed"] == 1.0 and len(pack["items"]) == 60 and sum(i["dearer"] for i in pack["items"]) >= 30)
+    return {"ok": bool(ok), "same_hit": float(t.loc["same", "hit"]), "if_right": float(t.loc["same", "if_right"]),
+            "guess_hit": float(t.loc["guess", "hit"]), "chance": float(t.loc["same", "chance"])}
+
+
+def canary_entry(p: Profile, scenarios: list[LabScenario], buyer, samples: tuple, started: str) -> dict:
+    """A canary ledger entry made by a scripted buyer on the given call numbers (new numbers = new randomness)."""
+    choices = {}
+    for s in scenarios:
+        picks = [buyer.decide(s, k)["choice"] for k in samples]
+        choices[s.scenario_id] = ["NONE" if c == "NONE" else s.offer(c).seller for c in picks]
+    return {"profile": p.name, "model": "m", "started": started, "choices": choices, "canary_sha": "x",
+            "cheapest": {s.scenario_id: min(s.offers, key=lambda o: o.price).seller for s in scenarios}}
+
+
+def canary_power(scale: dict, trials: int = 8, calls: int = 4) -> dict:
+    """How often the frozen consumer canary flags a scripted buyer whose weights were scaled, over
+    `trials` independent re-asks, and the mean of each reading."""
+    from . import canary
+    from .buyers import ScriptedBuyer
+    p = load_profile(B2C)
+    sc = canary.load(p)
+    base = canary_entry(p, sc, ScriptedBuyer(p), tuple(range(calls)), "t0")
+    res = [canary.compare(base, canary_entry(p, sc, ScriptedBuyer(p, scale=scale), tuple(range(calls * k, calls * (k + 1))), f"t{k}"))
+           for k in range(1, trials + 1)]
+    out = {"flagged": sum(r["drift"] for r in res) / trials}
+    for name in ("changed_picks", "cheapest_share", "no_purchase"):
+        out[name] = float(np.mean([r[name]["value"] for r in res]))
+        out[name + "_flagged"] = sum(r[name]["moved"] for r in res) / trials
+    return out
+
+
+@recovery("canary_drift")
+def check_canary() -> dict:
+    """The frozen consumer canary, asked by scripted buyers (4 calls per scenario).
+    The same buyer asked again 20 times: at most 2 false alarms (the three readings share a 5% budget). A buyer
+    whose tastes changed (returns x3, delivery x3): always flagged. A buyer that became half as
+    price-sensitive: flagged in most re-asks, and the cheapest-offer share falls ("would pay more",
+    the direction the step-5 alarm cannot see)."""
+    same = canary_power({}, trials=20)
+    other = canary_power({"free_returns": 3.0, "delivery_days": 3.0})
+    richer = canary_power({PRICE: 0.5})
+    ok = (same["flagged"] <= 2 / 20 + 1e-9 and other["flagged"] == 1.0 and other["changed_picks"] > 0.1
+          and richer["flagged"] >= 0.6 and richer["cheapest_share"] < -0.05)
+    return {"ok": bool(ok), "false_alarm_rate": same["flagged"], "other_tastes_flagged": other["flagged"],
+            "pays_more_flagged": richer["flagged"], "pays_more_cheapest_share": richer["cheapest_share"],
+            "pays_more_changed_picks": richer["changed_picks"]}
+
+
 def run_all(verbose: bool = False) -> bool:
     ok = True
     for name in sorted(ESTIMATORS):

@@ -8,7 +8,7 @@ The lab is a separate stream from the locked H1/H2 experiment (`PREREGISTRATION.
 plumbing: the LLM client with its cache and cost meter (`core/llm.py`), the conditional logit
 (`analysis/clogit.py`) and the seller cost model (`modules/costs.py`).
 
-**Status of evidence.** Everything below was built and checked with *scripted buyers and sellers*:
+**Status of evidence.** Everything below (steps 0 to 10) was built and checked with *scripted buyers and sellers*:
 code with known tastes, no LLM. That proves the instruments measure correctly (each estimator is
 tested against a known answer). It proves nothing about real models yet. No real-model call was made
 for the lab. Numbers in the profiles (costs, tastes, shares) are assumptions until a real seller
@@ -30,6 +30,7 @@ Each step was added on top of the previous one, with its own tests and its own c
 | 7 | Belief box: read the buyer from the request (Bayes over buyer type x intent), offer for the believed mix, ask one clarifying question when it pays, highlight an unmentioned benefit | `lab/belief.py` | `tests/test_lab_belief.py` |
 | 8 | Market profiles: B2B and 2030 as profile files (hard buyer rules, buyer engines, one counter with a control group), lever survival table | `profiles/*.yaml`, `lab/profile.py` (policy), `buyers.py`, `run.py` (counter flow), `estimate.py`, `survival.py` | `tests/test_lab_profiles.py` |
 | 9 | Interpretability report: eight readings of how a buyer agent decides (line attribution, margin of defeat, say-do gap, talk vs weight, loss split, transfer, screening rules, reasoning dial) | `lab/interpret.py` | `tests/test_lab_interpret.py` |
+| 10 | Reality anchor: panel pack of the 20 sharpest trade-off scenarios for the real buyer-agent panel and its score; frozen 50-scenario canary per model version; canary ledger | `lab/anchor.py`, `lab/canary.py`, `canary/` | `tests/test_lab_anchor.py` |
 
 ## How to run
 
@@ -46,6 +47,9 @@ python -m bcmvp.lab belief profiles/b2c_parcel_2026.yaml --noise 0.4   # one-siz
 python -m bcmvp.lab survival configs/lab_survival_smoke.yaml   # one experiment on all four market profiles, lined up
 python -m bcmvp.lab run configs/lab_interpret_smoke.yaml       # a run with the twins the readings need ...
 python -m bcmvp.lab interpret runs/lab/lab_interpret_smoke     # ... then the eight readings (writes interpret.md)
+python -m bcmvp.lab anchor export runs/lab/<run> --n 20        # messages for the real buyer-agent panel + results template
+python -m bcmvp.lab anchor score runs/lab/<run> results.tsv    # how well the lab predicted the panel's picks
+python -m bcmvp.lab canary run configs/lab_canary_smoke.yaml   # ask the frozen 50 scenarios; compare with the model's last run
 ```
 
 A real-model run uses the same config with real entries under `models:` (same fields as the locked
@@ -632,6 +636,97 @@ answering the switch-price question at all (the report of step 2 prints the answ
 depends on keyword matching of reasons (read the flagged rows before quoting a rate); reading 6
 mixes tastes and sharpness in one score; reading 5 needs per-buyer-type weights from a real panel.
 
+## Step 10. Reality anchor and canary
+
+Two guards against the lab drifting away from the world it is about.
+
+### 10a. Panel pack (`lab/anchor.py`)
+
+**The gap it closes.** The lab measures API models. Shoppers meet consumer agents (ChatGPT, Gemini,
+AI Mode, Perplexity, Grok ...), which we reach only by hand through the buyer-agent panel. If the
+two disagree, every lab number is about the wrong thing.
+
+**How it works.**
+1. `anchor export <run>` fits the run's model and picks the 20 scenarios on which its prediction is
+   sharpest AND the choice is a real trade-off. At least half are cases where the predicted store is
+   not the cheapest (the lab claims a term beats a lower price). The pack is spread over buyer types
+   and over the position of the predicted offer.
+2. Each scenario becomes a neutral shopper message with store names, in both listing orders
+   (`panel_pack.md`). The prediction stays in `panel_pack.json` and is never shown to an agent.
+3. The panel sends the messages (fresh temporary chats) and fills `panel_results_template.tsv`:
+   scenario, order, agent, the store named first.
+4. `anchor score <run> <results>` reports per agent: `consistent` (same store in both orders),
+   `first-listed share` (position bias), `hit` (of the consistent picks, the share the lab predicted)
+   with a 95% interval, against `chance` (1 / offers) and `if right` (what the lab's own model would
+   score), and the hit rate on the "not the cheapest" cases alone.
+
+Why sharp scenarios: with 20 questions a hit rate can only be told from chance where the lab commits
+to an answer. Why both orders: a pick counts only when it survives the reversed order (the panel
+runbook's rule for offer tests).
+
+**Check against a known answer** (`panel_hit_rate`): three stand-in panel agents answer a
+60-scenario pack. One with the lab model's tastes: hit 98% (if right 93%, chance 33%), verdict
+"predicted". One that guesses: 38%, not predicted. One that always takes the first store: no pick
+survives both orders.
+
+### 10b. Canary set (`lab/canary.py`, `canary/`)
+
+**The gap it closes.** Providers update models, sometimes under the same name. Old lab numbers
+silently stop describing the model.
+
+**How it works.**
+- Per profile, 50 plain scenarios are frozen in `canary/<profile>.jsonl` (four profiles shipped).
+  `canary/MANIFEST.json` holds the hash of the file and of the rendered prompts. Editing the file,
+  or changing a prompt's wording anywhere in the code, makes `canary.load` (and a test) fail:
+  otherwise old and new canary runs would quietly stop being comparable. A canary is never
+  re-frozen; a new set gets a new profile name.
+- `canary run <config>` asks every prompt 4 times per model (200 calls) with a **fresh call cache**
+  (the normal cache would hand back old answers and hide a silent update). Real-model runs are
+  appended to `ledger/canary.jsonl` automatically.
+- The run is compared with the previous run of the same model name. Three readings, bootstrap
+  intervals over the 50 scenarios, sharing one 5% false-alarm budget:
+
+| Reading | Meaning | Direction |
+|---|---|---|
+| `changed_picks` | picks differ between the two runs more than between two calls of one run | above 0 = drift |
+| `cheapest_share` | change in the share of calls that buy the cheapest offer | below 0 = less price-driven ("would pay more"), the direction the step-5 alarm cannot see |
+| `no_purchase` | change in the share that buys nothing | either |
+
+**What it can and cannot see** (`canary_drift` known-answer check; scripted buyers, 8 re-asks each):
+
+| What changed in the buyer | Canary raised the alarm |
+|---|---|
+| nothing (20 re-asks) | 0% |
+| taste for returns and delivery x3 | 100% |
+| price sensitivity halved ("would pay more") | 88% |
+| price sensitivity doubled | 88% |
+| price sensitivity x0.7 | 25% |
+| price sensitivity x1.5 | 13% |
+| taste for returns x2 | 13% |
+
+So: a smoke alarm for large moves, at 200 calls per model version. An alarm means "re-run the panel
+(1,500 scenarios) before trusting older numbers for this model"; silence does not prove that
+nothing moved.
+
+**Not known yet.** No panel pack has been sent and no real model has run the canary. The first real
+canary run of each model becomes its baseline.
+
+## What exists now, and what the first real-model run needs
+
+Everything above runs offline and is checked against known answers: 180 tests, 19 known-answer
+checks (`python -m bcmvp.lab selfcheck`). None of it has touched a real model. In order, the first
+real work is:
+
+1. **Canary baseline** per model (200 calls each): `configs/lab_canary_smoke.yaml` with real entries
+   under `models:`.
+2. **One standard run** on the consumer profile with the twins the readings need
+   (`configs/lab_interpret_smoke.yaml` with real models; 1,500 scenarios x 2 calls plus twins is
+   about 5,000 calls per model), then `report`, `interpret`, `anchor export`.
+3. **Panel**: send the 20-scenario pack (40 messages per agent), `anchor score`.
+4. **Survival** across the four profiles once one real seller's costs replace the assumed ones.
+5. Seller arms and belief box on real models need one `seller_model` entry; the seller-asks-buyer
+   turn is not wired to a real model yet.
+
 ## Self-corrections during the build
 
 Things that were wrong or weak in the first version of a step and were fixed while building.
@@ -709,3 +804,18 @@ Things that were wrong or weak in the first version of a step and were fixed whi
 16. **The transfer check compared a model with itself (step 9).** Two scripted buyers with the same
     tastes draw the same randomness, so "same tastes transfer at 100%" was true by construction. The
     check now uses a noisier copy (99%).
+17. **"The 20 sharpest scenarios" were the 20 easiest (step 10).** The first panel pack took the
+    scenarios with the most confident prediction. Those are the ones where one store is best on
+    everything: every agent gets them right and the hit rate proves nothing. The pack now takes only
+    real trade-offs, and at least half are cases where the predicted store is not the cheapest.
+18. **The canary's price twins were dead weight (step 10).** First design: 50 scenarios plus 50
+    twins with a 10% price rise, to read "would the model now pay more". Measured: a buyer whose
+    price sensitivity was halved moved that reading in 0 of 8 re-asks. The twins were dropped (half
+    the calls) and replaced by the share of calls that buy the cheapest offer, which costs nothing
+    extra. Together with four calls per scenario the halved buyer is now flagged in 88% of re-asks.
+19. **Three canary readings at 95% each raised false alarms 17% of the time (step 10).** They now
+    share one 5% budget (0 false alarms in 20 re-asks). `changed_picks` is also one-sided: picks
+    agreeing "too well" is not drift.
+20. **The canary must not read the call cache (step 10).** The normal cache returns the stored answer
+    for a prompt it has seen, which is exactly how a provider's silent model update would stay
+    hidden. Canary runs use a fresh cache every time.
