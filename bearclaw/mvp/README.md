@@ -151,3 +151,16 @@ Set env vars named in the config (`GEMINI_API_KEY` + `GEMINI_OPENAI_BASE_URL`, `
   20 Q1 scenarios on the real agents through the buyer-agent panel.
 - Q4 inputs (traffic, lift, conversion, costs) are assumptions until seller interviews.
 - Base prices in `worlds/*.yaml` are placeholders for relative pricing.
+
+## Deterministic seller side (no LLM at decision time)
+- `python -m bcmvp.modules.offer_opt configs/offer_opt_dry.yaml`: fits the buyer agent's weights on a Q1 run,
+  then finds the offer (price + up to `max_terms` terms) with the highest expected contribution by exact
+  enumeration. Prints one line per term (worth to the agent vs cost to the seller), the plug-in forecast and a
+  forecast corrected for the optimizer's curse (bootstrap optimism). Costs come from `modules/costs.py`
+  (returns, free shipping, payment terms, term give-aways); every number there is an assumption until a seller
+  supplies real ones. Valid only inside the tested design range; if NONE was almost never chosen, the result is
+  share among sellers, not buy-or-walk.
+- `python -m bcmvp.modules.pool_mechanisms configs/q4_mechanisms.yaml`: all-or-nothing group threshold vs
+  continuous tiers vs a plain pre-order discount, with and without a real batch cost saving. On the assumed
+  inputs: a threshold loses 56% at thin traffic, tiers are neutral there, and tiers never beat a plain
+  pre-order discount; the value comes from the cost curve, not from the group feature.

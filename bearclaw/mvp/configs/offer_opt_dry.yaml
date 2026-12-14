@@ -1,0 +1,12 @@
+# Offer optimizer on the scripted Q1 dry run (run `python -m bcmvp.run configs/q1_dry.yaml` first).
+# Seller and cost numbers are ASSUMPTIONS (a small seller: good rating, few reviews, no certificate).
+run: runs/q1_dry
+model: scripted-q1
+reps: 200
+worlds: [supplements, pet_nutrition, phone_accessories]
+contexts_per_world: 150
+seed: 5
+max_terms: 4          # cap on switched-on terms (math memo: every extra term feeds the optimizer's curse)
+truth: scripted       # dry runs only: also report the true profit under the known scripted weights
+seller: {rating: 4.5, reviews: 85, certified: 0}
+costs: {unit_cost: 0.65, ship_cost: 0.06}

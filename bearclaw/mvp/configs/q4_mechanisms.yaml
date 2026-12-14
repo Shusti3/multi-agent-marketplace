@@ -1,0 +1,8 @@
+# Threshold vs continuous tiers vs plain pre-order discount. ALL inputs are assumptions (same as q4_supplements).
+d: 0.15
+viewers: [70, 210, 420, 840]     # viewers of the offer in the 7-day window (10, 30, 60, 120 a day)
+base: {P: 40.0, c_small: 22.0, c_batch: 17.0, N: 20, b: 0.05, s: 0.8, f: 0.3, eps: 2.22}
+cases:
+  real_batch_saving: {}
+  no_batch_saving: {c_batch: 22.0}
+  real_batch_saving_elastic_demand: {eps: 4.0}
