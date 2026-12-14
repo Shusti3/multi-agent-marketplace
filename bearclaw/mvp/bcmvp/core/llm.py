@@ -7,17 +7,21 @@ One interface for every provider we use:
   - "scripted"  : no network. A ScriptedAgent decides (used for dry runs and estimator checks).
 
 Every call is cached on disk by sha256(model spec + messages + sample index), so a rerun of the
-same config never pays twice, and every call is metered (tokens, USD, latency).
+same config never pays twice, and every call is metered (tokens, USD, latency). With call_log set,
+every call also appends one JSON line of telemetry (read it with `python -m bcmvp.telemetry`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import os
 import random
+import sqlite3
 import time
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -54,6 +58,8 @@ class LLMResult:
     latency_s: float
     cached: bool
     error: str | None = None
+    attempts: int = 1  # tries made (1 = no retry)
+    status: int | None = None  # HTTP status of the last try (None for scripted agents and transport errors)
 
 
 class Meter:
@@ -86,30 +92,55 @@ class Meter:
 
 
 class DiskCache:
-    """One JSON file per call under cache_dir/<2 hex>/<hash>.json. Safe for concurrent writers."""
+    """Call cache in one SQLite file (cache_dir/cache.sqlite, WAL), keyed by call_key().
 
-    def __init__(self, cache_dir: str | Path) -> None:
+    One file per call (the first layout) cost a stat, a mkdir, a write and a rename per call on the
+    event loop and left 100k+ small files. Writes are committed every `commit_every` puts, on
+    flush()/close() and at interpreter exit; LLMClient also flushes within a second of a put. So a
+    hard kill loses at most the last second of calls, and another process never waits long for the
+    write lock. Entries of the first layout (cache_dir/<2 hex>/<hash>.json) are still read, so an
+    existing cache keeps its hits.
+    """
+
+    def __init__(self, cache_dir: str | Path, commit_every: int = 500) -> None:
         self.dir = Path(cache_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
-
-    def _path(self, key: str) -> Path:
-        return self.dir / key[:2] / f"{key}.json"
+        self.db = sqlite3.connect(self.dir / "cache.sqlite", timeout=60)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.execute("CREATE TABLE IF NOT EXISTS calls (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID")
+        self.db.commit()
+        self.commit_every, self._pending = commit_every, 0
+        self._fin = weakref.finalize(self, self.db.commit)  # commit what is pending if nobody closes us
+        self._legacy = {p.name for p in self.dir.iterdir() if p.is_dir() and len(p.name) == 2}
 
     def get(self, key: str) -> dict | None:
-        p = self._path(key)
-        if p.exists():
-            try:
-                return json.loads(p.read_text())
-            except json.JSONDecodeError:
-                return None
+        row = self.db.execute("SELECT v FROM calls WHERE k = ?", (key,)).fetchone()
+        try:
+            if row is not None:
+                return json.loads(row[0])
+            if key[:2] in self._legacy:
+                p = self.dir / key[:2] / f"{key}.json"
+                if p.exists():
+                    return json.loads(p.read_text())
+        except json.JSONDecodeError:
+            pass
         return None
 
     def put(self, key: str, value: dict) -> None:
-        p = self._path(key)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(value))
-        tmp.replace(p)
+        self.db.execute("INSERT OR REPLACE INTO calls (k, v) VALUES (?, ?)", (key, json.dumps(value)))
+        self._pending += 1
+        if self._pending >= self.commit_every:
+            self.flush()
+
+    def flush(self) -> None:
+        self.db.commit()
+        self._pending = 0
+
+    def close(self) -> None:
+        self.flush()
+        self._fin.detach()
+        self.db.close()
 
 
 def call_key(spec: ModelSpec, messages: list[dict], sample: int) -> str:
@@ -125,7 +156,15 @@ def call_key(spec: ModelSpec, messages: list[dict], sample: int) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
-ScriptedAgent = Callable[[list[dict], dict], str]
+# httpcore's connection pool rescans its connections on every request start and end (and once more
+# per idle connection), so one httpx client slows down sharply as its open requests grow. Measured
+# with httpcore 1.0.9 against a local server that answers in 0.5 s (python -m bcmvp.bench
+# --provider http): 114 calls/s at 64 open requests, 85 at 256, 25 at 1,000. The client therefore
+# spreads requests over several httpx clients with at most this many open requests each (they
+# share one TLS context): 124, 458 and 661 calls/s at the same three levels.
+HTTP_PER_CLIENT = 8
+
+ScriptedAgent = Callable[[list[dict], dict], str]  # may also be an async function (bench: a sleeping agent)
 
 
 class LLMClient:
@@ -137,14 +176,24 @@ class LLMClient:
         scripted: dict[str, ScriptedAgent] | None = None,
         max_retries: int = 5,
         timeout_s: float = 120.0,
+        call_log: str | Path | None = None,
     ) -> None:
         self.cache = DiskCache(cache_dir)
+        # telemetry: one buffered append-only handle for the whole run, one JSON line per call
+        self.run_id = time.strftime("%Y%m%dT%H%M%S") + f"-{os.getpid()}"
+        self._log = None
+        if call_log is not None:
+            Path(call_log).parent.mkdir(parents=True, exist_ok=True)
+            self._log = open(call_log, "a", buffering=1 << 16)
         self.scripted = scripted or {}
         self.max_retries = max_retries
         self.timeout_s = timeout_s
         self.meters: dict[str, Meter] = {}
         self._sems: dict[str, asyncio.Semaphore] = {}
-        self._http = None
+        self._https: list = []       # httpx clients, see HTTP_PER_CLIENT
+        self._tls = None
+        self._http_load: list[int] = []  # open requests per client
+        self._flush_due = None  # timer handle: commit the cache within a second of a put
 
     def meter(self, name: str) -> Meter:
         return self.meters.setdefault(name, Meter())
@@ -155,35 +204,61 @@ class LLMClient:
         return self._sems[spec.name]
 
     async def aclose(self) -> None:
-        if self._http is not None:
-            await self._http.aclose()
+        for http in self._https:
+            await http.aclose()
+        self._https, self._http_load = [], []
+        self._flush_cache()
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+
+    def _flush_cache(self) -> None:
+        if self._flush_due is not None:
+            self._flush_due.cancel()
+            self._flush_due = None
+        self.cache.flush()
+
+    def _record(self, spec: ModelSpec, key: str, r: LLMResult, t0: float) -> None:
+        self.meter(spec.name).add(r)
+        if self._log is not None:
+            self._log.write(json.dumps({
+                "ts": round(time.time(), 3), "run_id": self.run_id, "model": spec.name, "provider": spec.provider,
+                "key": key, "cached": r.cached, "latency_s": round(r.latency_s, 4),
+                "total_s": round(time.monotonic() - t0, 4),  # queue wait + all tries + backoff
+                "tokens_in": r.tokens_in, "tokens_out": r.tokens_out, "usd": 0.0 if r.cached else r.usd,
+                "attempts": 0 if r.cached else r.attempts, "status": r.status, "error": r.error}) + "\n")
 
     async def complete(
         self, spec: ModelSpec, messages: list[dict], sample: int = 0, context: dict | None = None
     ) -> LLMResult:
+        t0 = time.monotonic()
         key = call_key(spec, messages, sample)
         hit = self.cache.get(key)
         if hit is not None and hit.get("error") is None:
             r = LLMResult(**{**hit, "cached": True})
-            self.meter(spec.name).add(r)
+            self._record(spec, key, r, t0)
             return r
         async with self._sem(spec):
             r = await self._call_with_retries(spec, messages, sample, context or {})
         if r.error is None:
             self.cache.put(key, {**r.__dict__, "cached": False})
-        self.meter(spec.name).add(r)
+            if self._flush_due is None:
+                self._flush_due = asyncio.get_running_loop().call_later(1.0, self._flush_cache)
+        self._record(spec, key, r, t0)
         return r
 
     async def _call_with_retries(
         self, spec: ModelSpec, messages: list[dict], sample: int, context: dict
     ) -> LLMResult:
-        last = "unknown"
-        for attempt in range(self.max_retries):
+        last, status, attempt = "unknown", None, 0
+        for attempt in range(1, self.max_retries + 1):
             t0 = time.monotonic()
             try:
                 if spec.provider == "scripted":
                     text = self.scripted[spec.name](messages, {**context, "sample": sample})
-                    return LLMResult(text, 0, 0, 0.0, time.monotonic() - t0, False)
+                    if inspect.isawaitable(text):
+                        text = await text
+                    return LLMResult(text, 0, 0, 0.0, time.monotonic() - t0, False, attempts=attempt)
                 if spec.provider == "openai":
                     text, ti, to = await self._openai(spec, messages)
                 elif spec.provider == "anthropic":
@@ -191,21 +266,39 @@ class LLMClient:
                 else:
                     raise ValueError(f"unknown provider {spec.provider}")
                 usd = ti / 1e6 * spec.price_in + to / 1e6 * spec.price_out
-                return LLMResult(text, ti, to, usd, time.monotonic() - t0, False)
+                return LLMResult(text, ti, to, usd, time.monotonic() - t0, False, attempts=attempt, status=200)
             except Exception as e:  # noqa: BLE001 - retry any transport/provider error
                 last = f"{type(e).__name__}: {e}"[:500]
-                status = getattr(getattr(e, "response", None), "status_code", None)
-                if status in (400, 401, 403, 404):
-                    break  # not retryable
-                await asyncio.sleep(min(60, 2**attempt + random.random()))
-        return LLMResult("", 0, 0, 0.0, 0.0, False, error=last)
+                resp = getattr(e, "response", None)
+                status = getattr(resp, "status_code", None)
+                if status in (400, 401, 403, 404) or attempt == self.max_retries:
+                    break  # not retryable, or out of tries (no point sleeping before giving up)
+                wait = min(60, 2 ** (attempt - 1) + random.random())
+                try:  # honour Retry-After (seconds) on 429 / 503
+                    wait = max(wait, min(60.0, float(resp.headers.get("retry-after"))))
+                except (AttributeError, TypeError, ValueError):
+                    pass
+                await asyncio.sleep(wait)
+        return LLMResult("", 0, 0, 0.0, 0.0, False, error=last, attempts=attempt, status=status)
 
-    def _client(self):
+    async def _post(self, url: str, headers: dict, body: dict) -> dict:
+        """POST on the first httpx client that has a free slot (keeps few connections warm)."""
         if httpx is None:
             raise RuntimeError("httpx not installed; run inside the repo's uv environment")
-        if self._http is None:
-            self._http = httpx.AsyncClient(timeout=self.timeout_s)
-        return self._http
+        i = next((k for k, n in enumerate(self._http_load) if n < HTTP_PER_CLIENT), None)
+        if i is None:
+            self._tls = self._tls or httpx.create_ssl_context()
+            self._https.append(httpx.AsyncClient(timeout=self.timeout_s, verify=self._tls, limits=httpx.Limits(
+                max_connections=HTTP_PER_CLIENT, max_keepalive_connections=HTTP_PER_CLIENT, keepalive_expiry=60)))
+            self._http_load.append(0)
+            i = len(self._https) - 1
+        self._http_load[i] += 1
+        try:
+            resp = await self._https[i].post(url, headers=headers, json=body)
+            resp.raise_for_status()
+            return resp.json()
+        finally:
+            self._http_load[i] -= 1
 
     async def _openai(self, spec: ModelSpec, messages: list[dict]) -> tuple[str, int, int]:
         base = os.environ.get(spec.base_url_env, "https://api.openai.com/v1").rstrip("/")
@@ -216,13 +309,7 @@ class LLMClient:
         if spec.temperature is not None:
             body["temperature"] = spec.temperature
         body.update({k: v for k, v in spec.extra.items() if k not in ("new_tokens_param", "batch_format")})
-        resp = await self._client().post(
-            f"{base}/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "api-key": key},
-            json=body,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        data = await self._post(f"{base}/chat/completions", {"Authorization": f"Bearer {key}", "api-key": key}, body)
         text = data["choices"][0]["message"].get("content") or ""
         usage = data.get("usage") or {}
         return text, int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
@@ -238,13 +325,7 @@ class LLMClient:
         if spec.temperature is not None:
             body["temperature"] = spec.temperature
         body.update(spec.extra)
-        resp = await self._client().post(
-            f"{base}/v1/messages",
-            headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-            json=body,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        data = await self._post(f"{base}/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, body)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         usage = data.get("usage") or {}
         return text, int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0))

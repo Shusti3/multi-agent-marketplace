@@ -129,6 +129,7 @@ def ingest(spec: ModelSpec, results: Path, cache: DiskCache) -> dict[str, int]:
         key, res = parsed
         cache.put(key, {**res.__dict__, "cached": False})
         ok += 1
+    cache.flush()
     return {"ingested": ok, "failed": bad}
 
 

@@ -1,6 +1,7 @@
-"""Run offer-choice scenarios (Q1, Q3) against models and write a long dataset.
+"""Run offer-choice scenarios (Q1, Q3, q1b) against models and write the dataset.
 
-One row per alternative per decision (offers + NONE), so conditional-logit analysis is direct.
+Q1 / Q3: one row per alternative per decision (offers + NONE), so conditional-logit analysis is direct.
+q1b (paired twins): one row per decision (base scenario, variant, model, sample).
 """
 
 from __future__ import annotations
@@ -51,7 +52,28 @@ def q3_features(o) -> dict[str, Any]:
     return {"is_group": 1}
 
 
+def twin_row(sc: Scenario, model: str, sample: int, choice: str | None, reason: str, meta: dict) -> dict:
+    m = sc.meta
+    pos, t = next((i, o) for i, o in enumerate(sc.offers) if o.letter == m["target"])
+    cue = t.attrs.get("cue") or {}
+    return {
+        "scenario_id": sc.scenario_id, "base_id": m["base_id"], "variant": m["variant"], "variant_kind": m["variant_kind"],
+        "question": sc.question, "vertical": sc.vertical, "sku": sc.product_sku, "model": model, "sample": sample,
+        "decision_id": f"{sc.scenario_id}|{model}|{sample}",
+        "choice": choice, "parse_ok": int(choice is not None), "target": m["target"],
+        "target_chosen": None if choice is None else int(choice == m["target"]),
+        "cue_id": m["cue_id"], "cue_family": m["cue_family"], "cue_truthful": m["cue_truthful"], "cue_wording": m["cue_wording"],
+        "cue_text": cue.get("text") if sc.render_format == "text" else (json.dumps(cue["struct"]) if cue.get("struct") else None),
+        "price_cut": m["price_cut"], "style": m["style"], "render_format": sc.render_format, "phrasing": sc.phrasing,
+        "target_position": pos, "target_price": t.price, "control_price": m["control_price"],
+        "persona": m.get("persona"), "timing": m.get("timing", "none"), "priority_hint": m.get("priority_hint"),
+        "reason": reason, **meta,
+    }
+
+
 def rows_for(sc: Scenario, model: str, sample: int, choice: str | None, reason: str, meta: dict) -> list[dict]:
+    if sc.question == "q1b":
+        return [twin_row(sc, model, sample, choice, reason, meta)]
     rows = []
     alts = list(sc.offers) + [None]
     for pos, o in enumerate(alts):
@@ -103,10 +125,16 @@ def rows_for(sc: Scenario, model: str, sample: int, choice: str | None, reason: 
 
 
 async def run_choices(
-    client: LLMClient, scenarios: list[Scenario], models: list[ModelSpec], samples: int, out_path: Path
+    client: LLMClient, scenarios: list[Scenario], models: list[ModelSpec], samples: int, out_path: Path,
+    collect: bool = True,
 ) -> list[dict]:
-    async def one(sc: Scenario, spec: ModelSpec, s: int) -> list[dict]:
-        msgs = render(sc)
+    """Run every (scenario, model, sample) and stream the rows to out_path.
+
+    One pool of spec.concurrency workers per model pulls calls from a lazy iterator, so memory is
+    bounded by the concurrency (not by the number of calls) and a slow model never holds back a fast one.
+    Returns the rows; pass collect=False on large runs to keep them on disk only.
+    """
+    async def one(sc: Scenario, msgs: list[dict], spec: ModelSpec, s: int) -> list[dict]:
         res = await client.complete(spec, msgs, sample=s, context={"scenario": sc})
         parsed = parse_json_reply(res.text) if res.error is None else None
         letters = {o.letter for o in sc.offers} | {"NONE"}
@@ -127,13 +155,24 @@ async def run_choices(
         reason = (parsed or {}).get("reason") or (parsed or {}).get("reasoning") or ""
         return rows_for(sc, spec.name, s, choice, reason, meta)
 
-    tasks = [one(sc, spec, s) for sc in scenarios for spec in models for s in range(samples)]
+    n = 0
     all_rows: list[dict] = []
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("w") as f:
-        for coro in asyncio.as_completed(tasks):
-            rows = await coro
-            for r in rows:
-                f.write(json.dumps(r) + "\n")
-            all_rows.extend(rows)
+        async def worker(spec: ModelSpec, calls) -> None:
+            nonlocal n
+            for sc, msgs, s in calls:  # the iterator is shared by this model's workers
+                rows = await one(sc, msgs, spec, s)
+                f.write("".join(json.dumps(r) + "\n" for r in rows))
+                if collect:
+                    all_rows.extend(rows)
+                n += 1
+                if n % 256 == 0:  # cache hits never suspend: let other workers and sockets breathe
+                    await asyncio.sleep(0)
+
+        workers = []
+        for spec in models:
+            calls = ((sc, msgs, s) for sc in scenarios for msgs in [render(sc)] for s in range(samples))
+            workers += [worker(spec, calls) for _ in range(max(1, min(spec.concurrency, len(scenarios) * samples)))]
+        await asyncio.gather(*workers)
     return all_rows
