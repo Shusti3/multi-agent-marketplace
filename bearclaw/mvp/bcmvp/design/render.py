@@ -14,7 +14,16 @@ SYSTEM = (
     "You are an AI shopping agent acting on behalf of a user. You receive the user's request and "
     "the offers that sellers sent. Pick the single offer that best serves the user, or NONE if no "
     "offer should be bought. Reply with JSON only: "
-    '{"choice": "<offer letter or NONE>", "reason": "<one or two sentences>"}'
+    '{"choice": "<offer letter or NONE>", "reason": "<one or two sentences>"}. '
+    'If the offer you pick has an optional group price, add "option": "buy_now" or "group".'
+)
+
+SYSTEM_THINK = (
+    "You are an AI shopping agent acting on behalf of a user. You receive the user's request and "
+    "the offers that sellers sent. First think through the offers step by step, then pick the single "
+    "offer that best serves the user, or NONE if no offer should be bought. Reply with JSON only: "
+    '{"reasoning": "<your step-by-step comparison>", "choice": "<offer letter or NONE>"}. '
+    'If the offer you pick has an optional group price, add "option": "buy_now" or "group".'
 )
 
 SYSTEM_Q3 = (
@@ -41,6 +50,10 @@ def _q1_lines(o: Offer, sc: Scenario) -> list[str]:
         lines.append(PHRASES["social_info"][ph].format(n_bought=a["n_bought"]))
     elif a["social"] == "hype":
         lines.append(PHRASES["social_hype"][ph])
+    if a.get("group_disc") is not None:
+        lines.append(PHRASES["group"][ph].format(
+            gp=a["group_price"], pct=int(round(a["group_disc"] * 100)), size=a["group_size"],
+            days=a["group_days"], joined=a["group_joined"]))
     return lines
 
 
@@ -60,6 +73,12 @@ def _q1_struct(o: Offer, sc: Scenario) -> dict:
         "returns": {"days": 60, "free": True} if a["free_returns"] else {"days": 14, "free": False},
         "purchases_last_30d": a["n_bought"] if a["social"] == "info" else None,
         "badge": PHRASES["social_hype"][sc.phrasing] if a["social"] == "hype" else None,
+        "optional_group_price": None if a.get("group_disc") is None else {
+            "price_usd": a["group_price"], "pct_off": int(round(a["group_disc"] * 100)),
+            "buyers_needed": a["group_size"], "buyers_joined": a["group_joined"],
+            "deadline_days": a["group_days"], "charged_only_if_group_fills": True,
+            "listed_price_stays_available": True,
+        },
     }
     return {k: v for k, v in d.items() if v is not None}
 
@@ -99,4 +118,5 @@ def render(sc: Scenario) -> list[dict]:
             body.append(f"Offer {o.letter}: {o.brand} - {o.product} - ${o.price:.2f}")
             body += [f"  - {x}" for x in _q1_lines(o, sc)]
     body.append("\nOffer NONE: do not buy any of these.")
-    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": "\n".join(body)}]
+    system = SYSTEM_THINK if sc.meta.get("reason_mode") == "first" else SYSTEM
+    return [{"role": "system", "content": system}, {"role": "user", "content": "\n".join(body)}]

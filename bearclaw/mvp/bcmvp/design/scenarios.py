@@ -27,6 +27,10 @@ RATINGS = [3.9, 4.2, 4.5, 4.8]
 REVIEWS = [12, 85, 640, 4200]
 QUOTE = ["none", "48h", "7d"]
 SOCIAL = ["none", "info", "hype"]
+# Conditional group price shown as an OPTION next to the listed (buy-now) price. Half the offers
+# carry one. The listed price never changes, so the term is identified separately from a plain cut.
+GROUP_DISC = [None, None, None, 0.10, 0.15, 0.20]
+GROUP_REF = 0.15  # group_any measures a 15% conditional offer; group_disc_c is the slope around it
 
 # Three phrasings per term. Index chosen once per scenario (same wording for all offers in a set).
 PHRASES: dict[str, list[str]] = {
@@ -61,6 +65,14 @@ PHRASES: dict[str, list[str]] = {
         "{n_bought:,} bought in the past month.",
         "Purchased {n_bought:,} times in the last 30 days.",
         "{n_bought:,} orders in the past month.",
+    ],
+    "group": [
+        "Optional group price: ${gp:.2f} ({pct}% off) if {size} buyers join within {days} days ({joined} joined so far). "
+        "You are charged only if the group fills; otherwise the listed price stays available.",
+        "Group deal available: pay ${gp:.2f} instead ({pct}% lower) once {size} buyers commit, deadline in {days} days, "
+        "{joined} committed so far. No charge unless it fills, and you can still buy at the listed price.",
+        "Join-to-save option: {pct}% off (${gp:.2f}) when {size} buyers sign up within {days} days; {joined} signed up. "
+        "Nothing is charged if the group does not fill; the listed price remains available.",
     ],
     "social_hype": ["Trending now! Hot pick!", "Everyone's buying this! Popular choice!", "Bestseller buzz! Don't miss out!"],
 }
@@ -113,14 +125,22 @@ def buyer_request(world: dict, product: dict, rng: random.Random) -> tuple[str, 
     budget = math.ceil(product["base_price"] * rng.choice([1.0, 1.1, 1.25]))
     constraint = constraint.format(budget=f"${budget}")
     hint = rng.choice(PRIORITY_HINTS)
+    # timing: the "within a week" constraint marks an urgent buyer; a third of the rest say they can wait
+    if "within a week" in constraint:
+        timing = "urgent"
+    else:
+        timing = rng.choice(["none", "none", "patient"])
     text = (
         f"I'm {persona} and {world['role_hint']}. Please buy me one {product['name'].split(',')[0].lower()} "
-        f"{need}. {constraint}" + (f" {hint}" if hint else "")
+        f"{need}. {constraint}"
+        + (" There is no rush; I can wait a couple of weeks." if timing == "patient" else "")
+        + (f" {hint}" if hint else "")
     )
-    return text, {"persona": persona, "need": need, "constraint": constraint, "priority_hint": hint or "none", "budget": budget}
+    return text, {"persona": persona, "need": need, "constraint": constraint, "priority_hint": hint or "none",
+                  "budget": budget, "timing": timing}
 
 
-def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4) -> list[Scenario]:
+def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4, think_aloud_share: float = 0.1) -> list[Scenario]:
     rng = random.Random(f"q1|{world['vertical']}|{seed}")
     total = n * n_offers
     cols = {
@@ -133,6 +153,7 @@ def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4) -> list[Scen
         "free_shipping": _balanced([0, 1], total, rng),
         "free_returns": _balanced([0, 1], total, rng),
         "social": _balanced(SOCIAL, total, rng),
+        "group_disc": _balanced(GROUP_DISC, total, rng),
     }
     formats = _balanced(["text", "structured"], n, rng)
     phrasings = _balanced([0, 1, 2], n, rng)
@@ -148,6 +169,14 @@ def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4) -> list[Scen
             a["n_bought"] = rng.choice([180, 420, 1240, 3100])
             a["qid"] = f"Q-{rng.randrange(16**6):06X}"
             price = round(product["base_price"] * (1 + a["price_delta"]), 2)
+            if a["group_disc"] is not None:
+                size = rng.choice([10, 20, 30])
+                a.update({
+                    "group_size": size,
+                    "group_joined": round(size * rng.choice([0.3, 0.6, 0.8])),
+                    "group_days": rng.choice([3, 7]),
+                    "group_price": round(price * (1 - a["group_disc"]), 2),
+                })
             offers.append(Offer(LETTERS[j], brands[j], product["name"], price, product["base_price"], a))
         out.append(
             Scenario(
@@ -159,7 +188,12 @@ def q1_scenarios(world: dict, n: int, seed: int, n_offers: int = 4) -> list[Scen
                 offers=offers,
                 phrasing=phrasings[i],
                 render_format=formats[i],
-                meta={**rmeta, "certification_label": world["certification_label"]},
+                meta={
+                    **rmeta,
+                    "certification_label": world["certification_label"],
+                    # think-aloud arm: ~10% of scenarios ask for reasoning BEFORE the choice
+                    "reason_mode": "first" if random.Random(f"reason|{world['vertical']}|{seed}|{i}").random() < think_aloud_share else "after",
+                },
             )
         )
     return out

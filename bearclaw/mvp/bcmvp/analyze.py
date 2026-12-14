@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .analysis.clogit import fit, summarize
+from .analysis.clogit import discount_equivalent, fit, price_equivalents, summarize
 from .modules.choice import Q1_FEATURES
 
 
@@ -40,14 +40,80 @@ def wording_sensitivity(df: pd.DataFrame, feats: list[str], terms: list[str]) ->
     return pd.DataFrame(rows)
 
 
+# ---- pre-registered decision rules (PREREGISTRATION.md) -------------------------------------------
+H1_TERMS = ["quote_48h", "quote_7d", "free_returns", "volume_tier", "social_info"]  # terms a seller bot can add overnight
+H1_MIN_PE = 0.05          # worth at least a 5% higher price
+H1_ALPHA = 0.05 / len(H1_TERMS)  # Bonferroni over the 5 terms
+H2_PLAIN_CUT = 0.07       # a 15% conditional group price must move picks like a plain 7% cut
+H2_MARGIN = 0.02          # non-inferiority margin, in points of price
+MODEL_SHARE = 0.75        # "3 of 4 models"
+
+
+def prereg_model_verdict(point: dict, boot: pd.DataFrame) -> dict:
+    """H1 / H2 for one model, from the point estimate and the scenario-cluster bootstrap."""
+    out: dict = {"h1_terms": {}, "h1": False, "h2": None}
+    if point["ln_price_rel"] >= 0:
+        out["note"] = "price coefficient is not negative: price equivalents undefined"
+        return out
+    pe = price_equivalents(point)
+    pe_boot = pd.DataFrame([price_equivalents(r.to_dict()) for _, r in boot.iterrows()])
+    for t in H1_TERMS:
+        if t not in pe or t not in pe_boot:
+            continue
+        lo = float(pe_boot[t].quantile(H1_ALPHA / 2))
+        ok = bool(pe[t] >= H1_MIN_PE and lo > 0)
+        out["h1_terms"][t] = {"pe": pe[t], "lo": lo, "pass": ok}
+        out["h1"] = out["h1"] or ok
+    if "group_any" in point:
+        de = float(discount_equivalent(point["group_any"], point["ln_price_rel"]))
+        de_b = discount_equivalent(boot["group_any"], boot["ln_price_rel"].where(boot["ln_price_rel"] < 0))
+        lo, hi = float(de_b.quantile(0.025)), float(de_b.quantile(0.975))
+        out["h2"] = {"de": de, "lo": lo, "hi": hi,
+                     "pass": bool(de >= H2_PLAIN_CUT and lo >= H2_PLAIN_CUT - H2_MARGIN)}
+    return out
+
+
+def prereg_summary(verdicts: dict[str, dict]) -> list[str]:
+    n = len(verdicts)
+    need = int(np.ceil(MODEL_SHARE * n))
+    h1 = sum(v["h1"] for v in verdicts.values())
+    h2 = sum(bool(v["h2"] and v["h2"]["pass"]) for v in verdicts.values())
+    lines = ["", "## Pre-registered verdict", "",
+             f"Rule: a hypothesis holds if it passes in at least {need} of {n} models.", "",
+             "| model | H1: best seller-bot term (price equivalent, Bonferroni lower bound) | H1 | H2: 15% conditional group price = plain cut of (95% CI) | H2 |",
+             "|---|---|---|---|---|"]
+    for m, v in verdicts.items():
+        best = max(v["h1_terms"].items(), key=lambda kv: kv[1]["pe"], default=None)
+        b = f"{best[0]} {best[1]['pe']:+.1%} (lower {best[1]['lo']:+.1%})" if best else "n/a"
+        g = v["h2"]
+        gtxt = f"{g['de']:.1%} [{g['lo']:.1%}, {g['hi']:.1%}]" if g else "n/a"
+        lines.append(f"| {m} | {b} | {'pass' if v['h1'] else 'fail'} | {gtxt} | {'pass' if g and g['pass'] else 'fail'} |")
+    H1, H2 = h1 >= need, h2 >= need
+    outcome = {(True, True): "H1 and H2 hold: build the combined product (offer optimizer + group price layer)",
+               (True, False): "H1 only: seller offer optimizer; group price is not a pick lever",
+               (False, True): "H2 only: group price layer, if the Q4 fill math holds",
+               (False, False): "H0: only raw price (and trust) move the pick; stop and move to the cost side"}[(H1, H2)]
+    lines += ["", f"H1 passes in {h1}/{n} models, H2 in {h2}/{n}. Outcome: **{outcome}**."]
+    if n < 4:
+        lines.append(f"Note: the registered test needs 4 models; this run has {n}, so the verdict is not confirmatory.")
+    return lines
+
+
 def report_q1(df: pd.DataFrame, exp: Path, reps: int) -> str:
     df, feats = q1_prepare(df)
     lines = [f"# Q1 pick curve: {exp.name}", ""]
     dec = df.drop_duplicates("decision_id")
     lines.append(f"Decisions: {len(dec)}; parse failures: {int((dec['parse_ok'] == 0).sum())}; "
                  f"NONE chosen: {df[(df['is_none'] == 1)]['chosen'].mean():.1%}")
+    verdicts: dict[str, dict] = {}
     for model, g in df.groupby("model"):
-        t = summarize(g, feats, reps=reps)
+        if g[g["is_none"] == 1]["chosen"].sum() == 0:
+            # NONE never chosen: its constant is not identified, drop the alternative for this model
+            g, mfeats = g[g["is_none"] == 0], [f for f in feats if f != "is_none"]
+        else:
+            mfeats = feats
+        t = summarize(g, mfeats, reps=reps)
+        verdicts[model] = prereg_model_verdict(t.attrs["point"], t.attrs["boot"])
         t.to_csv(exp / f"q1_terms_{model}.csv", index=False)
         lines += ["", f"## {model} (n={t.attrs['n_decisions']})", "",
                   "| term | coef | 95% CI | price equivalent | 95% CI |", "|---|---|---|---|---|"]
@@ -55,14 +121,24 @@ def report_q1(df: pd.DataFrame, exp: Path, reps: int) -> str:
             pe = "" if pd.isna(r.get("price_equiv", np.nan)) else f"{r['price_equiv']:+.1%}"
             pci = "" if pd.isna(r.get("pe_lo", np.nan)) else f"[{r['pe_lo']:+.1%}, {r['pe_hi']:+.1%}]"
             lines.append(f"| {r['term']} | {r['coef']:+.3f} | [{r['coef_lo']:+.3f}, {r['coef_hi']:+.3f}] | {pe} | {pci} |")
-        ws = wording_sensitivity(g, feats, ["certified", "quote_7d", "free_returns", "social_info", "social_hype"])
+        chosen = g[(g["chosen"] == 1) & (g["group_any"] == 1)]
+        if len(chosen) and "option" in chosen:
+            opt = chosen["option"].fillna("not stated").value_counts(normalize=True)
+            lines += ["", "When the picked offer had a group option, the agent chose: "
+                      + ", ".join(f"{k} {v:.0%}" for k, v in opt.items()) + f" (n={len(chosen)})."]
+            by_t = chosen.assign(joined=(chosen["option"] == "group").astype(int)).groupby("timing")["joined"].agg(["mean", "size"])
+            lines += ["Joined the group, by buyer timing (exploratory): "
+                      + ", ".join(f"{k} {r['mean']:.0%} (n={int(r['size'])})" for k, r in by_t.iterrows()) + "."]
+        ws = wording_sensitivity(g, mfeats, ["certified", "quote_7d", "free_returns", "social_info", "social_hype", "group_any"])
         ws.to_csv(exp / f"q1_wording_{model}.csv", index=False)
         lines += ["", "Wording sensitivity (coef by phrasing):", "", ws.round(3).to_markdown(index=False)]
         by_v = []
         for v, gv in g.groupby("vertical"):
-            r = fit(gv, feats)
-            by_v.append({"vertical": v, **{k: round(r["coef"][k], 3) for k in ["ln_price_rel", "certified", "quote_7d", "free_returns"]}})
+            r = fit(gv, mfeats)
+            by_v.append({"vertical": v, **{k: round(r["coef"][k], 3) for k in ["ln_price_rel", "certified", "quote_7d", "free_returns", "group_any"]}})
         lines += ["", "By vertical (descriptive; inference uses the pooled model):", "", pd.DataFrame(by_v).to_markdown(index=False)]
+    lines += prereg_summary(verdicts)
+    (exp / "prereg_verdict.json").write_text(json.dumps(verdicts, indent=1))
     return "\n".join(lines)
 
 

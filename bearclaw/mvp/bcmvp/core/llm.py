@@ -38,7 +38,7 @@ class ModelSpec:
     base_url_env: str = "OPENAI_BASE_URL"
     api_key_env: str = "OPENAI_API_KEY"
     temperature: float | None = None  # None = provider default; we log what was used
-    max_tokens: int = 400
+    max_tokens: int = 600
     price_in: float = 0.0
     price_out: float = 0.0
     concurrency: int = 16
@@ -215,7 +215,7 @@ class LLMClient:
             body["max_completion_tokens" if spec.extra.get("new_tokens_param") else "max_tokens"] = spec.max_tokens
         if spec.temperature is not None:
             body["temperature"] = spec.temperature
-        body.update({k: v for k, v in spec.extra.items() if k != "new_tokens_param"})
+        body.update({k: v for k, v in spec.extra.items() if k not in ("new_tokens_param", "batch_format")})
         resp = await self._client().post(
             f"{base}/chat/completions",
             headers={"Authorization": f"Bearer {key}", "api-key": key},

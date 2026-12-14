@@ -10,7 +10,23 @@ group buying MVP (plan: `/mnt/project-files/research/marketplace-mvp-questions/`
 | Q3 | Does a buyer agent join a conditional group deal, rationally? | `modules/choice.py` | `python -m bcmvp.run configs/q3_*.yaml` |
 | Q4 | Does a batch-level pool fill, and does the seller earn more? (no LLM) | `modules/pool_sim.py` | `python -m bcmvp.modules.pool_sim configs/q4_*.yaml` |
 
-Analysis: `python -m bcmvp.analyze runs/<experiment>` writes `report.md` + csv tables.
+Analysis: `python -m bcmvp.analyze runs/<experiment> --reps 1000` writes `report.md` + csv tables.
+For Q1 it ends with the pre-registered H1 / H2 verdict (`prereg_verdict.json`).
+
+## Locked research question
+`PREREGISTRATION.md`: cheapest way for a small seller to win the agent's pick. H1 = an overnight
+seller-bot term is worth 5%+ of price; H2 = an optional 15% conditional group price moves picks like
+a plain 7% cut; both in 3 of 4 models. The confirmatory run is `configs/q1_confirm.yaml` (fill the
+4 models, commit, then run). Q1 offers carry the group price as an option beside the listed price,
+so H1 and H2 come from the same 1,200 scenarios.
+
+## Scale
+One decision = one call (~620 input tokens for Q1). Online: async with per-model concurrency.
+Batch (half price, no rate-limit pressure): `python -m bcmvp.batch export|submit|fetch|ingest <config>`
+writes provider batch files for cache misses only and loads the results into the cache; then
+`bcmvp.run` reads everything from cache. The submit/fetch calls were written from the provider
+docs and have not been run against live APIs yet; export and ingest are covered by `tests/test_batch.py`.
+10% of Q1 scenarios ask for reasoning before the choice (think-aloud arm) for the text analysis.
 
 ## Design rules
 - Unit of analysis = scenario, not run. Repeats only measure within-scenario noise.

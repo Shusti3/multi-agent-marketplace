@@ -1,0 +1,15 @@
+# CONFIRMATORY run for PREREGISTRATION.md. Do not edit the design fields. Fill in the 4 models,
+# commit, and only then run. Prices are USD per 1M tokens (input, output): check current prices.
+# Online:  python -m bcmvp.run configs/q1_confirm.yaml
+# Batch:   python -m bcmvp.batch export configs/q1_confirm.yaml   (then submit / fetch / ingest, then run)
+experiment: q1_confirm
+question: q1
+verticals: [supplements, pet_nutrition, phone_accessories]
+n_per_vertical: 400
+seed: 2026
+samples: 1
+models: []
+  # - {name: gpt, provider: openai, model: <id>, base_url_env: OPENAI_BASE_URL, api_key_env: OPENAI_API_KEY, price_in: 0, price_out: 0, concurrency: 32}
+  # - {name: claude, provider: anthropic, model: <id>, base_url_env: ANTHROPIC_BASE_URL_EXP, api_key_env: ANTHROPIC_API_KEY, price_in: 0, price_out: 0, concurrency: 16}
+  # - {name: gemini, provider: openai, model: <id>, base_url_env: GEMINI_OPENAI_BASE_URL, api_key_env: GEMINI_API_KEY, price_in: 0, price_out: 0, concurrency: 8}
+  # - {name: open-model, provider: openai, model: <id>, base_url_env: OPENROUTER_BASE_URL, api_key_env: OPENROUTER_API_KEY, price_in: 0, price_out: 0, concurrency: 8}

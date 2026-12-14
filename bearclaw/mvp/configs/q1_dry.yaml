@@ -2,7 +2,7 @@
 experiment: q1_dry
 question: q1
 verticals: [supplements, pet_nutrition, phone_accessories]
-n_per_vertical: 200
+n_per_vertical: 400
 seed: 1
 samples: 1
 models:

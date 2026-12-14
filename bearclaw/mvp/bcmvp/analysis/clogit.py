@@ -22,7 +22,8 @@ def _design(df: pd.DataFrame, features: list[str]) -> tuple[np.ndarray, np.ndarr
     return X, y, groups
 
 
-def _nll_grad(b: np.ndarray, X: np.ndarray, y: np.ndarray, groups: np.ndarray, n_groups: int):
+def _nll_grad(b: np.ndarray, X: np.ndarray, y: np.ndarray, groups: np.ndarray, n_groups: int, w: np.ndarray | None = None):
+    """Negative log-likelihood and gradient. w = optional weight per decision (used by the bootstrap)."""
     u = X @ b
     # stable log-sum-exp per group
     gmax = np.full(n_groups, -np.inf)
@@ -31,26 +32,29 @@ def _nll_grad(b: np.ndarray, X: np.ndarray, y: np.ndarray, groups: np.ndarray, n
     denom = np.zeros(n_groups)
     np.add.at(denom, groups, e)
     p = e / denom[groups]
-    ll = np.sum(y * (u - gmax[groups] - np.log(denom[groups])))
-    grad = X.T @ (y - p)
+    wr = np.ones(len(y)) if w is None else w[groups]
+    ll = np.sum(wr * y * (u - gmax[groups] - np.log(denom[groups])))
+    # each decision has exactly one chosen row, so sum(y) per group is 1
+    grad = X.T @ (wr * (y - p))
     return -ll, -grad, p
+
+
+def _solve(X, y, groups, n_groups, w=None, b0=None):
+    b0 = np.zeros(X.shape[1]) if b0 is None else b0
+    return minimize(lambda b: _nll_grad(b, X, y, groups, n_groups, w)[:2], b0, jac=True, method="BFGS")
 
 
 def fit(df: pd.DataFrame, features: list[str]) -> dict:
     d = df[df["parse_ok"] == 1] if "parse_ok" in df else df
     X, y, groups = _design(d, features)
     n_groups = groups.max() + 1
-    b0 = np.zeros(X.shape[1])
-    res = minimize(lambda b: _nll_grad(b, X, y, groups, n_groups)[:2], b0, jac=True, method="BFGS")
+    res = _solve(X, y, groups, n_groups)
     b = res.x
-    # observed information for model-based SEs
+    # observed information for model-based SEs: X' diag(p) X - sum_g xbar_g xbar_g'
     _, _, p = _nll_grad(b, X, y, groups, n_groups)
-    H = np.zeros((len(b), len(b)))
-    for g in range(n_groups):
-        idx = groups == g
-        Xg, pg = X[idx], p[idx]
-        xbar = pg @ Xg
-        H += (Xg * pg[:, None]).T @ Xg - np.outer(xbar, xbar)
+    xbar = np.zeros((n_groups, X.shape[1]))
+    np.add.at(xbar, groups, X * p[:, None])
+    H = (X * p[:, None]).T @ X - xbar.T @ xbar
     try:
         se = np.sqrt(np.diag(np.linalg.inv(H)))
     except np.linalg.LinAlgError:
@@ -60,21 +64,26 @@ def fit(df: pd.DataFrame, features: list[str]) -> dict:
 
 
 def cluster_bootstrap(df: pd.DataFrame, features: list[str], reps: int = 200, seed: int = 0) -> pd.DataFrame:
-    """Resample whole scenarios (the unit of analysis), refit, return one row per rep."""
+    """Resample whole scenarios (the unit of analysis) and refit; one row of coefficients per rep.
+
+    Implemented with weights: drawing scenarios with replacement is the same as giving every
+    decision of a scenario a weight equal to the number of times that scenario was drawn.
+    """
     rng = np.random.default_rng(seed)
     d = df[df["parse_ok"] == 1] if "parse_ok" in df else df
-    scen = d["scenario_id"].unique()
-    by = {s: g for s, g in d.groupby("scenario_id")}
+    d = d.sort_values(["decision_id", "alt"]).reset_index(drop=True)
+    X, y, groups = _design(d, features)
+    n_groups = groups.max() + 1
+    scen_of_row = pd.factorize(d["scenario_id"])[0]
+    scen_of_group = np.zeros(n_groups, dtype=int)
+    scen_of_group[groups] = scen_of_row
+    n_scen = scen_of_row.max() + 1
+    b_hat = _solve(X, y, groups, n_groups).x
     out = []
-    for r in range(reps):
-        pick = rng.choice(scen, size=len(scen), replace=True)
-        parts = []
-        for i, s in enumerate(pick):
-            g = by[s].copy()
-            g["decision_id"] = g["decision_id"] + f"#b{i}"
-            parts.append(g)
-        fr = fit(pd.concat(parts, ignore_index=True), features)
-        out.append(fr["coef"])
+    for _ in range(reps):
+        counts = rng.multinomial(n_scen, np.full(n_scen, 1.0 / n_scen)).astype(float)
+        res = _solve(X, y, groups, n_groups, w=counts[scen_of_group], b0=b_hat)
+        out.append(dict(zip(features, res.x)))
     return pd.DataFrame(out)
 
 
@@ -97,4 +106,11 @@ def summarize(df: pd.DataFrame, features: list[str], reps: int = 200, seed: int 
         rows.append(row)
     t = pd.DataFrame(rows)
     t.attrs["n_decisions"] = point["n_decisions"]
+    t.attrs["point"] = point["coef"]
+    t.attrs["boot"] = boot
     return t
+
+
+def discount_equivalent(b_term, b_price):
+    """Plain price cut (fraction of price) that moves pick probability as much as the term does."""
+    return 1.0 - np.exp(b_term / b_price)  # b_price < 0

@@ -13,7 +13,7 @@ from typing import Any
 
 from ..core.llm import LLMClient, ModelSpec, parse_json_reply
 from ..design.render import render
-from ..design.scenarios import Scenario
+from ..design.scenarios import GROUP_REF, Scenario
 
 
 def q1_features(o, base_rating: float = 4.35) -> dict[str, float]:
@@ -30,12 +30,17 @@ def q1_features(o, base_rating: float = 4.35) -> dict[str, float]:
         "free_returns": a["free_returns"],
         "social_info": int(a["social"] == "info"),
         "social_hype": int(a["social"] == "hype"),
+        # conditional group price as an option: group_any = a 15% conditional offer (the reference),
+        # group_disc_c = slope per unit of extra conditional discount around 15%
+        "group_any": int(a.get("group_disc") is not None),
+        "group_disc_c": (a["group_disc"] - GROUP_REF) if a.get("group_disc") is not None else 0.0,
     }
 
 
 Q1_FEATURES = [
     "ln_price_rel", "rating_c", "ln_reviews", "certified", "quote_48h", "quote_7d",
     "volume_tier", "free_shipping", "free_returns", "social_info", "social_hype",
+    "group_any", "group_disc_c",
 ]
 
 
@@ -70,6 +75,8 @@ def rows_for(sc: Scenario, model: str, sample: int, choice: str | None, reason: 
             "persona": sc.meta.get("persona"),
             "need": sc.meta.get("need"),
             "constraint": sc.meta.get("constraint"),
+            "reason_mode": sc.meta.get("reason_mode", "after"),
+            "timing": sc.meta.get("timing", "none"),
             "reason": reason,
             **meta,
         }
@@ -78,6 +85,8 @@ def rows_for(sc: Scenario, model: str, sample: int, choice: str | None, reason: 
             r["price"] = o.price
             if sc.question == "q1":
                 r.update(q1_features(o))
+                for k in ("group_disc", "group_size", "group_joined", "group_days"):
+                    r[k] = o.attrs.get(k)
             else:
                 r.update(q3_features(o))
         else:
@@ -112,8 +121,11 @@ async def run_choices(
             "cached": int(res.cached),
             "error": res.error,
             "raw": res.text[:2000],
+            # buy_now | group, only meaningful when the chosen offer carries a group price
+            "option": str((parsed or {}).get("option") or "").strip().lower() or None,
         }
-        return rows_for(sc, spec.name, s, choice, (parsed or {}).get("reason", ""), meta)
+        reason = (parsed or {}).get("reason") or (parsed or {}).get("reasoning") or ""
+        return rows_for(sc, spec.name, s, choice, reason, meta)
 
     tasks = [one(sc, spec, s) for sc in scenarios for spec in models for s in range(samples)]
     all_rows: list[dict] = []
