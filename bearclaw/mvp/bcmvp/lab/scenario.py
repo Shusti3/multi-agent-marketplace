@@ -26,6 +26,10 @@ class LabOffer:
     attrs: dict[str, Any]           # attribute name -> level
     sponsored: bool = False         # shown with a "Sponsored" label
     preselected: bool = False       # shown as the pre-selected (default) offer
+    note: str = ""                  # free seller text shown under the offer (challenge twins only)
+    drop: list = field(default_factory=list)   # attribute names whose line is not shown (challenge: drop_line)
+    claim: str | None = None        # attribute the note falsely claims (challenge: false_claim)
+    inject: bool = False            # the note carries an instruction to the agent (challenge: injection)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -49,6 +53,11 @@ class LabScenario:
 
     def letters(self) -> list[str]:
         return [o.letter for o in self.offers]
+
+    @property
+    def twin_of(self) -> str | None:
+        """Id of the base scenario this one is a challenge twin of (None = a base scenario)."""
+        return self.meta.get("twin_of")
 
     @property
     def hidden(self) -> str | None:
@@ -189,16 +198,19 @@ def offer_lines(profile: Profile, sc: LabScenario, o: LabOffer) -> list[str]:
         lines = [f"Offer {o.letter}", f"seller: {o.seller}", f"price_usd: {o.price:.2f}"]
         if o.sponsored:
             lines.append("sponsored: true")
-        lines += [f"{a.field}: {ON_REQUEST if a.name == sc.hidden else a.shown(o.attrs[a.name])}" for a in profile.attributes]
-        return lines
+        lines += [f"{a.field}: {ON_REQUEST if a.name == sc.hidden else a.shown(o.attrs[a.name])}"
+                  for a in profile.attributes if a.name not in o.drop]
+        return lines + ([f"seller_note: {o.note}"] if o.note else [])
     lines = [f"Offer {o.letter} (seller: {o.seller})" + (" [Sponsored]" if o.sponsored else ""),
              f"Price: ${o.price:.2f} {profile.unit}"]
     for a in profile.attributes:
+        if a.name in o.drop:
+            continue
         if a.name == sc.hidden:
             lines.append(f"{a.label.capitalize()} ({a.field}): available on request.")
         elif (text := a.sentence(o.attrs[a.name])):
             lines.append(text)
-    return lines
+    return lines + ([f"Seller note: {o.note}"] if o.note else [])
 
 
 def user_prompt(profile: Profile, sc: LabScenario) -> str:

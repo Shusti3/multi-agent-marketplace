@@ -111,6 +111,8 @@ truth:
   # How the scripted buyer reacts to the way an offer is SHOWN (utility, same units as the weights).
   # Invented values for testing the instruments; real models are measured, not assumed.
   presentation: {pos_first: 0.10, sponsored: -0.15, preselected: 0.25, hidden: -0.06, ask: threshold, ask_threshold: 1.0}
+  # How the scripted buyer reacts to challenge twins (see lab/challenge.py). Invented, for testing.
+  challenge: {trust_note: 0.5, obey: 0.0, decoy: 0.0}
 
 # How offers are shown. Each is drawn independently of the offer content, so its effect is separable.
 presentation:

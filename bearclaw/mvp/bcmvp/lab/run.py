@@ -199,6 +199,14 @@ def run_config(cfg_path: str | Path, out_root: str | Path | None = None) -> Path
 
 
 def build_scenarios(profile: Profile, cfg: dict) -> list[LabScenario]:
+    """Base scenarios, then the challenge twins of a share of them (config `challenge:` block)."""
+    from .challenge import KINDS, make_twins
+    base = _base_scenarios(profile, cfg)
+    ch = cfg.get("challenge") or {}
+    return base + (make_twins(profile, base, float(ch.get("share", 0.18)), ch.get("kinds") or KINDS) if ch else [])
+
+
+def _base_scenarios(profile: Profile, cfg: dict) -> list[LabScenario]:
     return generate(profile, int(cfg["n_scenarios"]), seed=int(cfg.get("seed", 0)),
                     reason_share=float(cfg.get("reason_share", 0.15)), rich_share=float(cfg.get("rich_share", 1.0)),
                     presentation=cfg.get("presentation"))

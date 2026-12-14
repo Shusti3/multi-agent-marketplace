@@ -12,3 +12,4 @@ models:
 probe_models: [scripted-probe]   # these answer with one letter, read through token probabilities
 reason_share: 0.15         # share of decisions that also give a one-sentence reason (audited, never measured with)
 rich_share: 0.8            # 80% answer with first + second choice + switch price; 20% with the choice only (reactivity check)
+challenge: {share: 0.18}   # 18% of scenarios get one "what if" twin in the same run (kinds rotate; see lab/challenge.py)

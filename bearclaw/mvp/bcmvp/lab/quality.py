@@ -138,6 +138,8 @@ def declare_primary(cfg: dict, profile: Profile) -> dict:
     p = cfg.get("primary")
     if not p or "module" not in p:
         raise ValueError("config needs `primary: {module: ...}`: one metric is declared before the run")
+    if p["module"] == "challenge":
+        from . import challenge  # noqa: F401 - registers its primary metric
     if p["module"] not in PRIMARY:
         raise ValueError(f"unknown module {p['module']!r}; known: {sorted(PRIMARY)}")
     m = PRIMARY[p["module"]]
@@ -147,6 +149,10 @@ def declare_primary(cfg: dict, profile: Profile) -> dict:
             raise ValueError(f"primary.term must be one offer field of the profile: {feats}")
     if p["module"] == "architecture" and p.get("term") not in profile.presentation["on_request"]:
         raise ValueError(f"primary.term must be a field that is on request: {profile.presentation['on_request']}")
+    if p["module"] == "challenge":
+        from .challenge import KINDS
+        if p.get("kind") not in KINDS or not cfg.get("challenge"):
+            raise ValueError(f"primary.kind must be one of {KINDS} and the config needs a `challenge:` block")
     return {**p, "metric": m.name, "definition": m.definition}
 
 

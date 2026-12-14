@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import estimate, quality, reasons
+from . import challenge, estimate, quality, reasons
 from .run import load_run
 
 
@@ -31,9 +31,15 @@ def switch_price_stats(scenarios: list, decisions: list[dict]) -> dict:
 
 
 def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
-    profile, scenarios, decisions, manifest = load_run(run_dir)
+    profile, all_scenarios, all_decisions, manifest = load_run(run_dir)
     primary = manifest.get("primary") or {}
     out = {"run": manifest["run"], "profile": profile.name, "primary": dict(primary), "models": {}, "manifest": manifest}
+    # challenge twins are manipulations: they are analysed in pairs, never pooled into the value tables
+    scenarios = [sc for sc in all_scenarios if not sc.twin_of]
+    base_ids = {sc.scenario_id for sc in scenarios}
+    decisions = [d for d in all_decisions if d["scenario_id"] in base_ids]
+    if len(scenarios) < len(all_scenarios):
+        out["challenge"] = challenge.analyze(all_scenarios, all_decisions)
     for model in sorted({d["model"] for d in decisions}):
         dm = [d for d in decisions if d["model"] == model]
         t, rank = estimate.value_table_ranked(profile, scenarios, dm, reps=reps)
@@ -64,6 +70,10 @@ def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
         if len(aa):
             out["aa"] = aa
     out["reasons"] = reasons.audit(profile, scenarios, decisions)
+    if primary.get("module") == "challenge" and "challenge" in out:
+        c = out["challenge"][out["challenge"]["kind"] == primary.get("kind")]
+        out["primary"]["value"] = {f"{r['model']}" + (f" +{int(100 * r['step'])}%" if pd.notna(r["step"]) else ""):
+                                   [float(r["effect"]), float(r["lo"]), float(r["hi"])] for _, r in c.iterrows()}
     if primary.get("module") == "choice":
         out["primary"]["value"] = {
             m: [float(r[k]) for k in ("price_equiv", "pe_lo", "pe_hi")]
@@ -83,7 +93,10 @@ def markdown(rep: dict) -> str:
     if p:
         lines += ["## Primary metric (declared before the run)", "", f"{p.get('definition')}", ""]
         for model, (v, lo, hi) in (p.get("value") or {}).items():
-            lines.append(f"- `{model}`: **{p.get('term')}** is worth {_pct(v)} of price, 95% interval [{_pct(lo)}, {_pct(hi)}].")
+            if p.get("module") == "choice":
+                lines.append(f"- `{model}`: **{p.get('term')}** is worth {_pct(v)} of price, 95% interval [{_pct(lo)}, {_pct(hi)}].")
+            else:
+                lines.append(f"- `{model}`: **{p.get('kind') or p.get('term')}** = {_pct(v)}, 95% interval [{_pct(lo)}, {_pct(hi)}].")
         lines.append("")
     if "aa" in rep:
         lines += ["## A/A check (same prompt, two calls)", ""]
@@ -160,6 +173,22 @@ def markdown(rep: dict) -> str:
                                     for _, x in f[f["differs"]].iterrows()) or "none"
                 lines.append(f"- `{m}`, machine-readable fields vs sentences ({f.attrs['n'][0]} vs {f.attrs['n'][1]} "
                              f"decisions): weights that differ = {flagged}.")
+        lines.append("")
+    ch = rep.get("challenge")
+    if ch is not None and len(ch):
+        lines += ["## Challenge box (twins in the same run)", "",
+                  "Each row compares base scenarios with their twin, which differs in one thing. Shift = change in the "
+                  "target offer's pick share (reorder: flips above the A/A flip rate). An interval that covers 0 means "
+                  "not detectable at this number of pairs, not \"no effect\".", "",
+                  "| model | challenge | pairs | base | twin | shift | 95% interval | detected | pairs for +-5 points |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for _, r in ch.iterrows():
+            kind = r["kind"] + (f" +{int(100 * r['step'])}%" if pd.notna(r["step"]) else "")
+            extra = f" (decoy itself picked {100 * r['decoy_share']:.1f}%)" if pd.notna(r.get("decoy_share")) else ""
+            note = f" {r['note']}" if r["note"] else ""
+            lines.append(f"| {r['model']} | {kind} | {int(r['pairs'])} | {_pct(r['base_share']).lstrip('+')} | "
+                         f"{_pct(r['twin_share']).lstrip('+')} | {_pct(r['effect'])} | [{_pct(r['lo'])}, {_pct(r['hi'])}] | "
+                         f"{'yes' if r['detected'] else 'no'}{extra}{note} | {int(r['pairs_for_5pt'])} |")
         lines.append("")
     rs = rep.get("reasons") or {}
     if rs and len(rs["rates"]):

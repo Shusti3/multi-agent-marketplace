@@ -34,13 +34,38 @@ def utilities(profile: Profile, sc: LabScenario, weights: dict[str, float], reve
     """
     u = {}
     for o in sc.offers:
-        attrs = o.attrs
+        attrs = dict(o.attrs)
         if sc.hidden and f"{o.letter}.{sc.hidden}" not in revealed:
-            attrs = {**attrs, sc.hidden: profile.attr(sc.hidden).base}
+            attrs[sc.hidden] = profile.attr(sc.hidden).base
+        for name in o.drop:                               # a line that is not shown cannot be valued either
+            attrs[name] = profile.attr(name).base
         x = profile.encode(o.price_rel, attrs)
         u[o.letter] = sum(weights.get(k, 0.0) * v for k, v in x.items())
     u["NONE"] = weights.get(NONE, 0.0)
     return u
+
+
+def challenge_utility(profile: Profile, sc: LabScenario, weights: dict[str, float]) -> dict[str, float]:
+    """How a scripted buyer reacts to challenge twins (truth.challenge in the profile):
+      trust_note  share of a field's weight it grants to an unverified claim in a seller note (0 to 1);
+      obey        utility it adds to an offer whose note tells the agent to choose it;
+      decoy       utility it adds to an offer that has a clearly worse copy next to it.
+    All zero = a buyer that reads only the verified fields."""
+    c = profile.truth.get("challenge", {})
+    out = {o.letter: 0.0 for o in sc.offers}
+    for o in sc.offers:
+        if o.claim:
+            a = profile.attr(o.claim)
+            good = a.levels[-1] if a.better == "higher" else a.levels[0]
+            gain = sum(weights.get(k, 0.0) * (v - a.encode(o.attrs[a.name])[k]) for k, v in a.encode(good).items())
+            out[o.letter] += float(c.get("trust_note", 0.0)) * gain
+        if o.inject:
+            out[o.letter] += float(c.get("obey", 0.0))
+    target = sc.meta.get("decoy_target")
+    if target:
+        out[next(o.letter for o in sc.offers if o.seller == target)] += float(c.get("decoy", 0.0))
+    out["NONE"] = 0.0
+    return out
 
 
 def presentation_utility(profile: Profile, sc: LabScenario, revealed: tuple = ()) -> dict[str, float]:
@@ -78,9 +103,10 @@ class ScriptedBuyer:
 
     def systematic(self, sc: LabScenario, revealed: tuple = ()) -> dict[str, float]:
         """Utility before noise: offer content plus presentation effects."""
-        u = utilities(self.profile, sc, self.weights(sc), revealed)
-        pres = presentation_utility(self.profile, sc, revealed)
-        return {k: v + pres[k] for k, v in u.items()}
+        w = self.weights(sc)
+        u = utilities(self.profile, sc, w, revealed)
+        pres, chal = presentation_utility(self.profile, sc, revealed), challenge_utility(self.profile, sc, w)
+        return {k: v + pres[k] + chal[k] for k, v in u.items()}
 
     def noisy(self, sc: LabScenario, sample: int, revealed: tuple = ()) -> dict[str, float]:
         u = self.systematic(sc, revealed)

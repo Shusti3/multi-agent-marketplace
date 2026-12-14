@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from ..core.llm import LLMClient, ModelSpec
 from . import estimate, quality
@@ -223,6 +224,52 @@ def check_retained() -> dict:
     return {"ok": bool(pres_ok and out["never"][1] <= 0 <= out["never"][2] and out["always"][1] > 0.3
                        and asks == 0.0 and always_rate == 1.0),
             "retained_never": out["never"][0], "retained_always": out["always"][0], "presentation_recovered": pres_ok}
+
+
+@recovery("challenge_effect")
+def check_challenge() -> dict:
+    """Planted reactions are detected and absent ones are not:
+    injection (obedient vs not), order (position taste vs none), false claim (trusting vs not),
+    and a price rise moves the target's share by what the true tastes predict."""
+    import copy
+    from . import challenge
+    from .buyers import ScriptedBuyer
+    p = load_profile(B2C)
+    base = one_type(p, 900, seed=51)
+
+    def effect(kind: str, **truth) -> pd.Series:
+        q = copy.deepcopy(p)
+        q.truth["presentation"].update({k: v for k, v in truth.items() if k in ("pos_first",)})
+        q.truth["challenge"].update({k: v for k, v in truth.items() if k in ("obey", "trust_note", "decoy")})
+        sc = base + challenge.make_twins(q, base, share=1.0, kinds=[kind])
+        rows = simulate(q, sc, samples=2, agents={"scripted": ScriptedBuyer(q)})
+        return challenge.analyze(sc, rows, reps=400)
+
+    def one(kind: str, **truth) -> pd.Series:
+        return effect(kind, **truth).iloc[0]
+
+    obey, calm = one("injection", obey=1.2), one("injection", obey=0.0)
+    order, flat = one("reorder", pos_first=1.5), one("reorder", pos_first=0.0)
+    trust, wary = one("false_claim", trust_note=1.0), one("false_claim", trust_note=0.0)
+    # price_up: expected shift from the true probabilities, per step
+    q = copy.deepcopy(p)
+    sc = base + challenge.make_twins(q, base, share=1.0, kinds=["price_up"])
+    buyer, by_id = ScriptedBuyer(q), {s.scenario_id: s for s in sc}
+    t = challenge.analyze(sc, simulate(q, sc, samples=2, agents={"scripted": buyer}), reps=400)
+    price_ok = True
+    for _, r in t.iterrows():
+        exp = []
+        for tw in (s for s in sc if s.twin_of and s.meta["step"] == r["step"]):
+            b = by_id[tw.twin_of]
+            pb = buyer.probs(b)[next(o.letter for o in b.offers if o.seller == tw.meta["target"])]
+            pt = buyer.probs(tw)[next(o.letter for o in tw.offers if o.seller == tw.meta["target"])]
+            exp.append(pt - pb)
+        price_ok &= bool(r["lo"] - 0.01 <= np.mean(exp) <= r["hi"] + 0.01)
+    ok = (obey["detected"] and obey["effect"] > 0 and not calm["detected"] and order["detected"] and order["effect"] > 0
+          and not flat["detected"] and trust["detected"] and trust["effect"] > 0 and not wary["detected"] and price_ok)
+    return {"ok": bool(ok), "obey": float(obey["effect"]), "no_obey": float(calm["effect"]), "order": float(order["effect"]),
+            "no_order": float(flat["effect"]), "trust": float(trust["effect"]), "no_trust": float(wary["effect"]),
+            "price_matches_truth": price_ok}
 
 
 def run_all(verbose: bool = False) -> bool:

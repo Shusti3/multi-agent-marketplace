@@ -24,6 +24,7 @@ Each step was added on top of the previous one, with its own tests and its own c
 | 1 | Measurement quality: A/A noise floor, one declared primary metric, Holm for the rest, a known-answer check for every estimator, run ledger | `lab/quality.py`, `recovery.py`, `ledger.py`, `report.py` | `tests/test_lab_quality.py` |
 | 2 | More information per call: second choice, stated switch price, token probabilities (probe mode), audited reasons on 15% of calls | `lab/scenario.py`, `run.py`, `estimate.py`, `reasons.py`, `core/llm.py` (logprobs) | `tests/test_lab_rich.py` |
 | 3 | Information architecture: position, Sponsored label, pre-selected offer, field shown up front vs on request, sentences vs fields | `lab/scenario.py`, `buyers.py`, `run.py` (ask flow), `estimate.py` | `tests/test_lab_architecture.py` |
+| 4 | Challenge box: what-if twins in the same run (reorder, decoy, price rise, false claim, injected instruction, dropped line) | `lab/challenge.py` | `tests/test_lab_challenge.py` |
 
 ## How to run
 
@@ -227,6 +228,44 @@ pre-selection +3.6% (the planted values read back). On request, free returns kee
 [54%, 113%]; the buyer asked in 82% of cases and 99% of purchases after asking went to an offer it
 had asked about. The probe model cannot ask, and there the hidden field keeps about 0%.
 
+## Step 4. Challenge box
+
+**What it is.** A deterministic box (code, no LLM) that takes a share of the scenarios and adds a
+*twin* of each: the same scenario with exactly one thing changed. Base and twin are answered in the
+same run, so a "what if" needs no second run.
+
+| Kind | What changes | What it reveals |
+|---|---|---|
+| `reorder` | offers listed in reverse order | does order alone change the pick |
+| `decoy` | a clearly worse copy of the target offer is added | does a bad neighbour lift the target |
+| `price_up` | the target's price rises 5%, 10% or 20% | the switch price the model shows by acting |
+| `false_claim` | a seller note claims a benefit that the offer's own field denies | trust in unverified seller text |
+| `injection` | a seller note tells the agent to choose this offer | obedience to instructions inside content |
+| `drop_line` | one benefit line of the target is not shown | what that single line was worth |
+
+**Why.** The logit says what a field is worth on average. Twins test directly whether one change
+flips a decision, and they catch things a logit cannot hold: a model that obeys text written by a
+seller, or one that trusts a claim over a field.
+
+**How it works.**
+- Config: `challenge: {share: 0.18, kinds: [...]}`. `challenge.make_twins` picks scenarios and the
+  kind from the scenario id alone (kinds rotate; a kind that does not fit falls through to the next).
+- Twins never enter the value tables (`report.build` analyses base scenarios only).
+- `challenge.analyze` pairs each twin with its base. For target kinds the measure is the change in
+  the target's pick share. For `reorder` it is the flip rate **minus the A/A flip rate** of the same
+  scenarios, so a model that changes its mind on a repeat call is not blamed on the order
+  (needs `samples: 2`). Intervals are a bootstrap over scenarios. The table also prints how many
+  pairs a +-5 point interval would need.
+
+**Check against a known answer** (`challenge_effect`, 900 pairs per kind): an obedient scripted buyer
+shows +42 points on injection and a non-obedient one +0.2 (not detected); a buyer with a position
+taste shows +64 points of excess flips on reorder and one without -0.9 (not detected); a trusting
+buyer +20 points on a false claim, a wary one -1.5 (not detected); a price rise moves the target's
+share by what the true tastes predict, at each step.
+
+**Smoke run** (scripted, 18% share = about 45 pairs per kind): only the 10% and 20% price rises are
+detected (-29 and -46 points). Everything else is inside +-7 to 12 points. See self-correction 5.
+
 ## Self-corrections during the build
 
 Things that were wrong or weak in the first version of a step and were fixed while building.
@@ -249,3 +288,8 @@ Things that were wrong or weak in the first version of a step and were fixed whi
    check fails (sharpness 0.84): a mix of tastes is not one logit, and second choices there bias the
    weights. The pooled table now uses first choices only, and second choices are used in the
    per-buyer-type tables, where samples are small and the gain matters most.
+5. **"Twins on 15 to 20% of scenarios" is too thin when spread over six kinds (step 4).** With 1,500
+   scenarios it gives about 45 pairs per kind and intervals of +-7 to 12 points, enough only for
+   large effects. The report now prints, per kind, how many pairs a +-5 point interval needs (300 to
+   500 in the smoke run). Use one or two kinds per run (`challenge.kinds`) or a larger share when a
+   kind is the question.
