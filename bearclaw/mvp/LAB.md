@@ -23,6 +23,7 @@ Each step was added on top of the previous one, with its own tests and its own c
 | 0 | Foundation: profile-driven scenarios, scripted buyers with known tastes, runner, estimator | `lab/profile.py`, `scenario.py`, `buyers.py`, `run.py`, `estimate.py` | `tests/test_lab_foundation.py` |
 | 1 | Measurement quality: A/A noise floor, one declared primary metric, Holm for the rest, a known-answer check for every estimator, run ledger | `lab/quality.py`, `recovery.py`, `ledger.py`, `report.py` | `tests/test_lab_quality.py` |
 | 2 | More information per call: second choice, stated switch price, token probabilities (probe mode), audited reasons on 15% of calls | `lab/scenario.py`, `run.py`, `estimate.py`, `reasons.py`, `core/llm.py` (logprobs) | `tests/test_lab_rich.py` |
+| 3 | Information architecture: position, Sponsored label, pre-selected offer, field shown up front vs on request, sentences vs fields | `lab/scenario.py`, `buyers.py`, `run.py` (ask flow), `estimate.py` | `tests/test_lab_architecture.py` |
 
 ## How to run
 
@@ -181,6 +182,50 @@ calls for the same precision, or tighter intervals for the same money.
 **Smoke run** (scripted): probe model gives free returns +6.1% [5.4%, 6.5%] from 1,500 calls, the
 normal model +5.9% [5.1%, 6.5%] from 3,000. By buyer type: free returns is worth 18.2% to the risk
 averse and 1.5% to the price hunter; a 7-day price lock is worth 9.7% to the planner.
+
+## Step 3. Information architecture
+
+**What it is.** The same offer can be shown in different ways. This step measures what the way of
+showing is worth, in the same currency as the content: percent of price.
+
+| Factor | How it is varied | Column | Reads as |
+|---|---|---|---|
+| Position | offers are listed in random order | `pos_first` | what being listed first is worth |
+| Sponsored label | one random offer in a share of scenarios | `sponsored` | what the label costs (or adds) |
+| Pre-selection | one random offer is "pre-selected at checkout" | `preselected` | what being the default is worth |
+| Up front vs on request | one field is hidden on every offer; the buyer may ask for up to 2 details, once | `hidden`, `<field>@req` | share of the field's pull that survives hiding |
+| Sentences vs fields | `structured_share` of scenarios use `key: value` lines | (group comparison) | which weights change when the offer is machine-readable |
+
+**Why.** A seller controls where a fact sits (in the first answer, or behind a question) as much as
+the fact itself. If a hidden field loses most of its pull, the bot must volunteer it. If agents
+punish a Sponsored label, paid placement can cost more than its fee.
+
+**How it works.**
+- `scenario.generate` draws each factor with its own hash-keyed draw, independent of the offer
+  content (shares come from the profile's `presentation:` block, a config can override them). The
+  offer content of a scenario is identical with and without presentation.
+- **Ask flow** (`run.decide`): when a field is on request the system prompt allows one reply of the
+  form `{"ask": ["B.returns", ...]}`. The runner validates the items (`scenario.parse_ask`, at most
+  2), answers with the details, and the buyer decides in a second call. A buyer that asks again
+  instead of deciding is counted as a parse failure. The decision row records `asked` and `calls`.
+- **Encoding** (`estimate.alt_rows`): while a field is on request its own column is set to the base
+  level and the true value goes to `<column>@req`. So `<column>` is the field's weight when shown and
+  `<column>@req` its weight when the buyer had to ask, whether or not it asked.
+  `estimate.retained_value` reports their ratio with a bootstrap interval.
+- `estimate.ask_stats`: how often the buyer asked, how many items, and how often it bought an offer
+  it had asked about. `estimate.compare_groups` on `fmt` compares sentences with fields.
+- Scripted buyers got presentation tastes (`truth.presentation` in the profile) and an asking rule
+  (ask about the two best offers when the hidden field could change the decision), only so the
+  instruments can be tested.
+
+**Check against a known answer** (`retained_value`): the four presentation weights come back as
+planted; a buyer that never asks retains nothing of a hidden field (-4%, interval covers 0); a buyer
+that always asks about its two best offers retains 74%.
+
+**Smoke run** (scripted): being listed first is worth +1.7% of price, the Sponsored label -1.9%,
+pre-selection +3.6% (the planted values read back). On request, free returns keeps 79% of its pull
+[54%, 113%]; the buyer asked in 82% of cases and 99% of purchases after asking went to an offer it
+had asked about. The probe model cannot ask, and there the hidden field keeps about 0%.
 
 ## Self-corrections during the build
 

@@ -121,6 +121,8 @@ class Profile:
     costs: CostModel
     capabilities: dict
     policy: list[dict] = field(default_factory=list)
+    presentation: dict = field(default_factory=dict)   # how offers are SHOWN (step 3): shares of scenarios with a
+    # sponsored label, a pre-selected offer, a field that is only available on request, and which fields
     raw: dict = field(default_factory=dict, repr=False)
 
     # ---- features -------------------------------------------------------------------------
@@ -231,7 +233,12 @@ def load_profile(path: str | Path) -> Profile:
         sellers=raw["sellers"], n_offers=int(raw.get("n_offers", 3)),
         price_deltas=[float(x) for x in raw["price_deltas"]], attributes=attrs, buyer_types=types,
         intents=intents, truth=raw.get("truth") or {}, costs=CostModel(**(raw.get("costs") or {})),
-        capabilities=caps, policy=list(raw.get("policy") or []), raw=raw)
+        capabilities=caps, policy=list(raw.get("policy") or []),
+        presentation={"sponsored_share": 0.0, "preselected_share": 0.0, "on_request_share": 0.0, "on_request": [],
+                      **(raw.get("presentation") or {})}, raw=raw)
+    for name in p.presentation["on_request"]:
+        if name not in names:
+            raise ValueError(f"presentation.on_request names an unknown attribute: {name}")
     if p.n_offers > len(p.sellers):
         raise ValueError("n_offers is larger than the number of sellers")
     for t in types:                       # every weight must name a real feature

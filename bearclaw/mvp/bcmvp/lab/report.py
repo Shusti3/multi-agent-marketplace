@@ -38,7 +38,7 @@ def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
         dm = [d for d in decisions if d["model"] == model]
         t, rank = estimate.value_table_ranked(profile, scenarios, dm, reps=reps)
         df2 = estimate.long_rows(profile, scenarios, dm, depth=t.attrs["depth"])
-        feats = estimate.usable(df2, profile.features())
+        feats = estimate.all_features(profile, df2)
         t = quality.secondary(t, primary.get("term"))
         t["noise_floor"] = t["term"].map(quality.noise_floor(df2, feats, reps=floor_reps))
         s1 = df2[df2["stage"] == 1]
@@ -53,7 +53,12 @@ def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
                          estimate.segment_tables(profile, scenarios, dm, reps=max(40, reps // 2)).items()}
         if ok1["rich"].nunique() == 2 and not v["probe"]:    # did asking for more change the first choice?
             v["reactivity"] = estimate.compare_groups(ok1, feats, ok1["rich"] == 1, labels=("rich", "plain"))
+        if any(f.endswith(estimate.REQ) for f in feats):     # value kept when a field is only on request
+            v["retained"] = estimate.retained_value(s1, estimate.all_features(profile, s1), reps=max(40, reps // 2))
+        if ok1["fmt"].nunique() == 2:                        # same offers as sentences vs as fields
+            v["fmt"] = estimate.compare_groups(ok1, feats, ok1["fmt"] == "fields", labels=("fields", "text"))
         out["models"][model] = v
+    out["asks"] = estimate.ask_stats(scenarios, decisions)
     if manifest.get("samples", 1) >= 2:
         aa = quality.aa_agreement([d for d in decisions if not d.get("probe")])
         if len(aa):
@@ -133,6 +138,29 @@ def markdown(rep: dict) -> str:
             flagged = ", ".join(r[r["differs"]]["term"]) or "none"
             lines += [f"Does asking for more change the choice? Rich vs plain reply format "
                       f"({r.attrs['n'][0]} vs {r.attrs['n'][1]} decisions): fields whose weight differs = {flagged}.", ""]
+    arch = [(m, v) for m, v in rep["models"].items() if "retained" in v or "fmt" in v]
+    if arch:
+        lines += ["## Information architecture (how the offer is shown)", "",
+                  "Position, the Sponsored label and pre-selection are rows of the tables above (`pos_first`, "
+                  "`sponsored`, `preselected`): their price equivalent is what the placement is worth in price.", ""]
+        asks = rep.get("asks")
+        for m, v in arch:
+            if asks is not None and len(asks) and m in set(asks["model"]):
+                a = asks[asks["model"] == m].iloc[0]
+                lines.append(f"- `{m}`, field on request: the buyer asked in {100 * a['ask_rate']:.0f}% of "
+                             f"{int(a['on_request'])} decisions ({a['items']:.1f} items per ask, "
+                             f"{a['extra_calls']:.2f} extra calls per decision); when it bought after asking, "
+                             f"{100 * a['bought_asked']:.0f}% of purchases went to an offer it had asked about.")
+            for _, r in v.get("retained", pd.DataFrame()).iterrows():
+                lines.append(f"- `{m}`: **{r['term']}** keeps {100 * r['retained']:.0f}% of its pull when it is only "
+                             f"available on request [{100 * r['lo']:.0f}%, {100 * r['hi']:.0f}%].")
+            if "fmt" in v:
+                f = v["fmt"]
+                flagged = "; ".join(f"{x['term']} ({x['fields']:.2f} as fields vs {x['text']:.2f} as text)"
+                                    for _, x in f[f["differs"]].iterrows()) or "none"
+                lines.append(f"- `{m}`, machine-readable fields vs sentences ({f.attrs['n'][0]} vs {f.attrs['n'][1]} "
+                             f"decisions): weights that differ = {flagged}.")
+        lines.append("")
     rs = rep.get("reasons") or {}
     if rs and len(rs["rates"]):
         lines += ["## Reason audit (the share of decisions that were asked for a reason)", "",

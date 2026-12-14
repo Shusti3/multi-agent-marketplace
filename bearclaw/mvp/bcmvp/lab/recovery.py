@@ -38,11 +38,17 @@ def simulate(profile: Profile, scenarios: list[LabScenario], samples: int = 1, a
     return asyncio.run(go())
 
 
-def one_type(profile: Profile, n: int, seed: int, btype: str = "risk_averse", intent: str = "hot") -> list[LabScenario]:
-    """Scenarios of a single buyer type and intent: the logit is exact there, so truth is a point."""
+PLAIN = {"sponsored_share": 0.0, "preselected_share": 0.0, "on_request_share": 0.0}   # content only
+
+
+def one_type(profile: Profile, n: int, seed: int, btype: str = "risk_averse", intent: str = "hot",
+             presentation: dict | None = PLAIN) -> list[LabScenario]:
+    """Scenarios of a single buyer type and intent: the logit is exact there, so truth is a point.
+    By default nothing is sponsored, pre-selected or on request (pass presentation=None for the
+    profile's own mix)."""
     out, start = [], 0
     while len(out) < n:
-        batch = generate(profile, 4 * n, seed=seed, start=start)
+        batch = generate(profile, 4 * n, seed=seed, start=start, presentation=presentation)
         out += [s for s in batch if s.buyer_type == btype and s.intent == intent]
         start += 4 * n
     return out[:n]
@@ -87,9 +93,9 @@ def check_noise_floor() -> dict:
     """Two INDEPENDENT half-size runs differ by less than the floor in most fields and pairs,
     and the floor shrinks when the sample grows."""
     p = load_profile(B2C)
-    feats = p.features()
     big = one_type(p, 2400, seed=23)
     df = estimate.long_rows(p, big, simulate(p, big))
+    feats = estimate.all_features(p, df)
     floor = quality.noise_floor(df, feats, reps=60)
     small_ids = {s.scenario_id for s in big[:600]}
     floor_small = quality.noise_floor(df[df["scenario_id"].isin(small_ids)], feats, reps=60)
@@ -113,9 +119,9 @@ def check_rank() -> dict:
     from .buyers import ScriptedBuyer
     p = load_profile(B2C)
     sc = one_type(p, 1500, seed=31)
-    feats = p.features()
     good = simulate(p, sc)
     d1, d2 = estimate.long_rows(p, sc, good, depth=1), estimate.long_rows(p, sc, good, depth=2)
+    feats = estimate.all_features(p, d2)
     se1, se2 = estimate.fit(d1, feats)["se"], estimate.fit(d2, feats)["se"]
     gain = float(np.mean([se1[f] / se2[f] for f in feats if f != "none"]))      # > 1: second choices add information
     sloppy = simulate(p, sc, agents={"scripted": ScriptedBuyer(p, second_noise=2.0)})
@@ -129,9 +135,9 @@ def check_rank() -> dict:
 def check_compare() -> dict:
     """Two samples of the same buyers do not differ; price hunters vs risk averse buyers do."""
     p = load_profile(B2C)
-    feats = p.features()
     same = one_type(p, 2000, seed=32)
     d = estimate.long_rows(p, same, simulate(p, same))
+    feats = estimate.all_features(p, d)
     half = d["scenario_id"].isin({s.scenario_id for s in same[:1000]})
     null = estimate.compare_groups(d, feats, half)
     mixed = one_type(p, 1000, seed=33, btype="price_hunter") + one_type(p, 1000, seed=34, btype="risk_averse")
@@ -157,7 +163,8 @@ def check_probe() -> dict:
                 await client.aclose()
 
     rows = asyncio.run(go())
-    pe = estimate.clogit.price_equivalents(estimate.fit(estimate.long_rows(p, sc, rows), p.features())["coef"])
+    df = estimate.long_rows(p, sc, rows)
+    pe = estimate.clogit.price_equivalents(estimate.fit(df, estimate.all_features(p, df))["coef"])
     truth = true_pe(p)
     err = max(abs(pe[f] - truth[f]) for f in truth)
     return {"ok": bool(err < 0.002 and all(r["probe"] == 1 for r in rows)), "max_error_points": float(err)}
@@ -187,6 +194,35 @@ def check_reasons() -> dict:
     return {"ok": bool(clean["invented_number"] == 0 and clean["false_advantage"] < 0.02
                        and rate["invented_number"] == 1.0 and caught > 0.99),
             "clean_false_rate": float(clean["false_advantage"]), "planted_caught": caught}
+
+
+@recovery("retained_value")
+def check_retained() -> dict:
+    """Presentation weights come back as planted; a buyer that never asks retains nothing of a hidden
+    field; a buyer that always asks about its two best offers retains a large part."""
+    import copy
+    from .buyers import ScriptedBuyer
+    p = load_profile(B2C)
+    pres = {"sponsored_share": 0.4, "preselected_share": 0.4, "on_request_share": 0.5, "on_request": ["free_returns"]}
+    sc = one_type(p, 4000, seed=41, presentation=pres)
+    out = {}
+    for mode in ("never", "always"):
+        q = copy.deepcopy(p)
+        q.truth["presentation"]["ask"] = mode
+        rows = simulate(q, sc, agents={"scripted": ScriptedBuyer(q)})
+        df = estimate.long_rows(q, sc, rows)
+        feats = estimate.all_features(q, df)
+        r = estimate.retained_value(df, feats, reps=60).set_index("term").loc["free_returns"]
+        out[mode] = (float(r["retained"]), float(r["lo"]), float(r["hi"]))
+        if mode == "never":
+            res, noise = estimate.fit(df, feats), float(q.truth["noise"])
+            pres_ok = all(abs(res["coef"][k] - q.truth["presentation"][k] / noise) < 4 * res["se"][k] + 0.05
+                          for k in ("pos_first", "sponsored", "preselected", "hidden"))
+            asks = float(estimate.ask_stats(sc, rows)["ask_rate"].iloc[0])
+    always_rate = float(estimate.ask_stats(sc, rows)["ask_rate"].iloc[0])
+    return {"ok": bool(pres_ok and out["never"][1] <= 0 <= out["never"][2] and out["always"][1] > 0.3
+                       and asks == 0.0 and always_rate == 1.0),
+            "retained_never": out["never"][0], "retained_always": out["always"][0], "presentation_recovered": pres_ok}
 
 
 def run_all(verbose: bool = False) -> bool:

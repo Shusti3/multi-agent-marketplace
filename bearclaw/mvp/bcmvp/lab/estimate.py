@@ -19,11 +19,40 @@ from .quality import estimator
 from .scenario import LabScenario
 
 
+PRESENTATION = ["pos_first", "sponsored", "preselected", "hidden"]
+REQ = "@req"
+
+
 def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
-    """Feature row of every alternative of a scenario, keyed by letter (and NONE)."""
-    rows = {o.letter: profile.encode(o.price_rel, o.attrs) for o in sc.offers}
-    rows["NONE"] = profile.none_row()
+    """Feature row of every alternative of a scenario, keyed by letter (and NONE).
+
+    Content columns come from the profile. Presentation columns (step 3):
+      pos_first, sponsored, preselected   how the offer was shown;
+      hidden                              the offer had a field that was only available on request;
+      <column>@req                        the TRUE value of that field (relative to its base level)
+                                          while it was on request. Its own column is set to base.
+    So `<column>` measures the field when it is shown up front and `<column>@req` what is left of it
+    when the buyer has to ask (whether or not it asked): their ratio is the value retained.
+    """
+    rows = {}
+    for i, o in enumerate(sc.offers):
+        attrs, req = o.attrs, {}
+        if sc.hidden:
+            a = profile.attr(sc.hidden)
+            true_x, base_x = a.encode(o.attrs[a.name]), a.encode(a.base)
+            req = {f"{c}{REQ}": true_x[c] - base_x[c] for c in true_x}
+            attrs = {**attrs, a.name: a.base}
+        rows[o.letter] = {**profile.encode(o.price_rel, attrs), "pos_first": float(i == 0),
+                          "sponsored": float(o.sponsored), "preselected": float(o.preselected),
+                          "hidden": float(bool(sc.hidden)), **req}
+    rows["NONE"] = {**profile.none_row(), **{c: 0.0 for c in PRESENTATION}}
     return rows
+
+
+def all_features(profile: Profile, df: pd.DataFrame) -> list[str]:
+    """Content columns, then presentation columns that vary in the data, then the no-purchase flag."""
+    req = sorted(c for c in df.columns if c.endswith(REQ))
+    return usable(df, profile.features(with_none=False) + PRESENTATION + req + [NONE])
 
 
 def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[dict], depth: int = 1) -> pd.DataFrame:
@@ -56,7 +85,10 @@ def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[di
                 if alt != first:
                     out.append({**base, "decision_id": did + "|s2", "stage": 2, "alt": alt,
                                 "chosen": float(second == alt), **x})
-    return pd.DataFrame(out)
+    df = pd.DataFrame(out)
+    req = [c for c in df.columns if c.endswith(REQ)]
+    df[req] = df[req].fillna(0.0)          # scenarios with nothing on request
+    return df
 
 
 def usable(df: pd.DataFrame, features: list[str]) -> list[str]:
@@ -71,7 +103,7 @@ def fit(df: pd.DataFrame, features: list[str]) -> dict:
 @estimator("value_table")
 def value_table(profile: Profile, df: pd.DataFrame, reps: int = 200, seed: int = 0) -> pd.DataFrame:
     """Weight and price equivalent of every feature, with 95% cluster-bootstrap intervals."""
-    t = clogit.summarize(df, usable(df, profile.features()), reps=reps, seed=seed)
+    t = clogit.summarize(df, all_features(profile, df), reps=reps, seed=seed)
     return t[t["term"] != NONE].reset_index(drop=True) if PRICE in t["term"].values else t
 
 
@@ -116,7 +148,7 @@ def value_table_ranked(profile: Profile, scenarios: list[LabScenario], decisions
                        seed: int = 0) -> tuple[pd.DataFrame, dict]:
     """Value table that uses second choices when (and only when) they pass rank_consistency."""
     df2 = long_rows(profile, scenarios, decisions, depth=2)
-    feats = usable(df2, profile.features())
+    feats = all_features(profile, df2)
     check = rank_consistency(df2, feats) if (df2["stage"] == 2).any() else {"ok": False, "scale": float("nan")}
     data = df2 if check["ok"] else df2[df2["stage"] == 1]
     t = value_table(profile, data, reps=reps, seed=seed)
@@ -140,3 +172,41 @@ def segment_tables(profile: Profile, scenarios: list[LabScenario], decisions: li
         if len(ds) >= 50:
             out[seg] = value_table_ranked(profile, [sc for sc in scenarios if sc.scenario_id in ids], ds, reps=reps, seed=seed)
     return out
+
+
+@estimator("retained_value")
+def retained_value(df: pd.DataFrame, features: list[str], reps: int = 200, seed: int = 0) -> pd.DataFrame:
+    """Share of a field's pull that survives when the field is only available on request.
+
+    For every column that has an `@req` twin: weight when on request / weight when shown up front.
+    1 = hiding it costs nothing (buyers ask, or assume the best); 0 = a hidden field is a lost field.
+    Interval: scenario-cluster bootstrap of the ratio.
+    """
+    cols = [f[: -len(REQ)] for f in features if f.endswith(REQ) and f[: -len(REQ)] in features]
+    if not cols:
+        return pd.DataFrame(columns=["term", "retained", "lo", "hi"])
+    point = clogit.fit(df, features)["coef"]
+    boot = clogit.cluster_bootstrap(df, features, reps=reps, seed=seed)
+    rows = []
+    for c in cols:
+        r = boot[c + REQ] / boot[c]
+        rows.append({"term": c, "retained": point[c + REQ] / point[c], "lo": float(r.quantile(0.025)), "hi": float(r.quantile(0.975))})
+    return pd.DataFrame(rows)
+
+
+def ask_stats(scenarios: list[LabScenario], decisions: list[dict]) -> pd.DataFrame:
+    """Per model, on scenarios with a field on request: how often the buyer asked, how many items,
+    and how often the offer it bought was one it had asked about."""
+    hidden = {sc.scenario_id for sc in scenarios if sc.hidden}
+    rows = []
+    for model in sorted({d["model"] for d in decisions}):
+        ds = [d for d in decisions if d["model"] == model and d["scenario_id"] in hidden and not d.get("probe")]
+        asked = [d for d in ds if d.get("asked") is not None]
+        bought = [d for d in asked if d.get("choice") not in (None, "NONE")]
+        hit = [d for d in bought if any(x.split(".")[0] == d["choice"] for x in d["asked"])]
+        if ds:
+            rows.append({"model": model, "on_request": len(ds), "ask_rate": len(asked) / len(ds),
+                         "items": float(np.mean([len(d["asked"]) for d in asked])) if asked else 0.0,
+                         "bought_asked": len(hit) / len(bought) if bought else float("nan"),
+                         "extra_calls": sum(d.get("calls", 1) - 1 for d in ds) / len(ds)})
+    return pd.DataFrame(rows)

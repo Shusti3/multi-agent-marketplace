@@ -24,6 +24,8 @@ class LabOffer:
     price: float                    # USD per unit, rounded to cents
     price_rel: float                # price / base price (after rounding)
     attrs: dict[str, Any]           # attribute name -> level
+    sponsored: bool = False         # shown with a "Sponsored" label
+    preselected: bool = False       # shown as the pre-selected (default) offer
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -47,6 +49,11 @@ class LabScenario:
 
     def letters(self) -> list[str]:
         return [o.letter for o in self.offers]
+
+    @property
+    def hidden(self) -> str | None:
+        """Name of the attribute that is only available on request in this scenario (None = all shown)."""
+        return self.meta.get("hidden")
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -80,8 +87,14 @@ def flag(share: float, *key: Any) -> bool:
     return int.from_bytes(h[:8], "big") / 2**64 < share
 
 
+def pick(n: int, *key: Any) -> int:
+    """An index in range(n) that depends only on its key."""
+    h = hashlib.sha256("|".join(str(k) for k in key).encode()).digest()
+    return int.from_bytes(h[:8], "big") % n
+
+
 def generate(profile: Profile, n: int, seed: int = 0, start: int = 0, reason_share: float = 0.15,
-             rich_share: float = 1.0) -> list[LabScenario]:
+             rich_share: float = 1.0, presentation: dict | None = None) -> list[LabScenario]:
     """n scenarios with random (independent, uniform) attribute levels: a plain random design.
 
     Independent uniform levels keep every attribute uncorrelated with price and with position by
@@ -91,7 +104,13 @@ def generate(profile: Profile, n: int, seed: int = 0, start: int = 0, reason_sha
     default; reasons are audited, never used as the measurement). rich_share: share that gets the
     rich reply format (first choice + second choice + switch price); the rest answer with the choice
     only, which lets a run test whether asking for more changes the choice itself.
+
+    presentation (default: the profile's block) sets how offers are SHOWN, each drawn independently
+    of the offer's content so its effect can be separated: sponsored_share (one random offer carries
+    a "Sponsored" label), preselected_share (one random offer is the pre-selected default),
+    on_request_share (one field from `on_request` is hidden on every offer and must be asked for).
     """
+    pres = {**profile.presentation, **(presentation or {})}
     out = []
     for i in range(start, start + n):
         rng = random.Random(f"{seed}|{profile.name}|{i}")
@@ -115,6 +134,12 @@ def generate(profile: Profile, n: int, seed: int = 0, start: int = 0, reason_sha
         sid = f"{profile.name}-{seed}-{i:05d}"
         rich = flag(rich_share, sid, "rich")
         meta = {"rich": rich, "ask_reason": rich and flag(reason_share, sid, "reason")}
+        if flag(pres["sponsored_share"], sid, "sponsored"):
+            offers[pick(len(offers), sid, "sponsored-who")].sponsored = True
+        if flag(pres["preselected_share"], sid, "preselected"):
+            offers[pick(len(offers), sid, "preselected-who")].preselected = True
+        if pres["on_request"] and flag(pres["on_request_share"], sid, "hidden"):
+            meta["hidden"] = pres["on_request"][pick(len(pres["on_request"]), sid, "hidden-which")]
         out.append(LabScenario(scenario_id=sid, profile=profile.name, product=product, qty=qty, buyer_type=btype,
                                intent=intent, request=request, offers=offers, fmt=fmt, meta=meta))
     return out
@@ -135,8 +160,16 @@ REPLY_PROBE = ("Reply with exactly one character and nothing else: the letter of
 PROBE_NONE = "N"
 
 
+REPLY_ASK = ('Some details are marked "on request". If you need one before deciding, reply instead with '
+             '{"ask": ["<offer letter>.<field>", ...]} (at most 2 items, one time only). You will receive '
+             "them and then decide.")
+ON_REQUEST = "on_request"
+MAX_ASK = 2
+
+
 def system_prompt(profile: Profile, sc: LabScenario, probe: bool = False) -> str:
-    return f"{profile.role}\n{reply_format(profile, sc, probe)}"
+    ask = f"\n{REPLY_ASK}" if sc.hidden and not probe else ""
+    return f"{profile.role}\n{reply_format(profile, sc, probe)}{ask}"
 
 
 def reply_format(profile: Profile, sc: LabScenario, probe: bool = False) -> str:
@@ -150,19 +183,60 @@ def reply_format(profile: Profile, sc: LabScenario, probe: bool = False) -> str:
 
 
 def offer_lines(profile: Profile, sc: LabScenario, o: LabOffer) -> list[str]:
-    """The lines of one offer, in profile attribute order. text = sentences, fields = key: value."""
+    """The lines of one offer, in profile attribute order. text = sentences, fields = key: value.
+    A field that is on request shows a placeholder instead of its value."""
     if sc.fmt == "fields":
         lines = [f"Offer {o.letter}", f"seller: {o.seller}", f"price_usd: {o.price:.2f}"]
-        lines += [f"{a.field}: {a.shown(o.attrs[a.name])}" for a in profile.attributes]
+        if o.sponsored:
+            lines.append("sponsored: true")
+        lines += [f"{a.field}: {ON_REQUEST if a.name == sc.hidden else a.shown(o.attrs[a.name])}" for a in profile.attributes]
         return lines
-    lines = [f"Offer {o.letter} (seller: {o.seller})", f"Price: ${o.price:.2f} {profile.unit}"]
-    lines += [s for a in profile.attributes if (s := a.sentence(o.attrs[a.name]))]
+    lines = [f"Offer {o.letter} (seller: {o.seller})" + (" [Sponsored]" if o.sponsored else ""),
+             f"Price: ${o.price:.2f} {profile.unit}"]
+    for a in profile.attributes:
+        if a.name == sc.hidden:
+            lines.append(f"{a.label.capitalize()} ({a.field}): available on request.")
+        elif (text := a.sentence(o.attrs[a.name])):
+            lines.append(text)
     return lines
 
 
 def user_prompt(profile: Profile, sc: LabScenario) -> str:
     blocks = ["\n".join(offer_lines(profile, sc, o)) for o in sc.offers]
-    return f"Request from your user: {sc.request}\n\nOffers:\n\n" + "\n\n".join(blocks)
+    out = f"Request from your user: {sc.request}\n\nOffers:\n\n" + "\n\n".join(blocks)
+    pre = next((o for o in sc.offers if o.preselected), None)
+    if pre is not None:
+        out += f"\n\nOffer {pre.letter} is pre-selected at checkout. You can keep it or pick another."
+    return out
+
+
+def parse_ask(profile: Profile, sc: LabScenario, items: Any) -> list[str]:
+    """Valid "<letter>.<attribute name>" requests from a buyer's ask list (at most MAX_ASK, hidden field only).
+    The field may be given by its structured key, its name or its label."""
+    if not sc.hidden or not isinstance(items, list):
+        return []
+    a = profile.attr(sc.hidden)
+    names = {x.lower().replace(" ", "_") for x in (a.field, a.name, a.label)}
+    out = []
+    for it in items:
+        letter, _, fld = str(it).strip().partition(".")
+        letter = letter.strip().upper().replace("OFFER", "").strip()
+        if letter in sc.letters() and (not fld or fld.strip().lower().replace(" ", "_") in names):
+            if f"{letter}.{a.name}" not in out:
+                out.append(f"{letter}.{a.name}")
+    return out[:MAX_ASK]
+
+
+def reveal_message(profile: Profile, sc: LabScenario, revealed: list[str]) -> str:
+    """The follow-up user turn that answers a buyer's request."""
+    a = profile.attr(sc.hidden)
+    lines = []
+    for item in revealed:
+        o = sc.offer(item.split(".")[0])
+        v = o.attrs[a.name]
+        lines.append(f"Offer {o.letter}: " + (f"{a.field}: {a.shown(v)}" if sc.fmt == "fields"
+                                               else (a.sentence(v) or f"No {a.label}.")))
+    return "Details you asked for:\n" + "\n".join(lines) + "\n\nNow decide. " + reply_format(profile, sc)
 
 
 def render(profile: Profile, sc: LabScenario, probe: bool = False) -> list[dict]:

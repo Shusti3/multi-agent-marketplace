@@ -121,6 +121,8 @@ class Metric:
 PRIMARY: dict[str, Metric] = {
     "choice": Metric("choice", "price_equiv", "price equivalent of ONE named offer field: % more the offer can "
                      "charge with it at an unchanged pick chance (pooled over the run's scenarios)", "none"),
+    "architecture": Metric("architecture", "retained_value", "share of ONE named field's pull that survives when "
+                           "the field is only available on request (1 = hiding costs nothing, 0 = hidden is lost)", "higher"),
 }
 
 
@@ -143,6 +145,8 @@ def declare_primary(cfg: dict, profile: Profile) -> dict:
         feats = [f for f in profile.features() if f not in (PRICE, "none")]
         if p.get("term") not in feats:
             raise ValueError(f"primary.term must be one offer field of the profile: {feats}")
+    if p["module"] == "architecture" and p.get("term") not in profile.presentation["on_request"]:
+        raise ValueError(f"primary.term must be a field that is on request: {profile.presentation['on_request']}")
     return {**p, "metric": m.name, "definition": m.definition}
 
 

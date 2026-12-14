@@ -22,7 +22,7 @@ from ..core.llm import LLMClient, ModelSpec, parse_json_reply
 from ..modules.choice import normalize_choice
 from .buyers import ScriptedBuyer
 from .profile import Profile, load_profile
-from .scenario import PROBE_NONE, LabScenario, generate, render
+from .scenario import PROBE_NONE, LabScenario, generate, parse_ask, render, reveal_message
 
 ROOT = Path(__file__).resolve().parents[2]      # bearclaw/mvp
 
@@ -87,13 +87,22 @@ def probe_probs(sc: LabScenario, text: str, logprobs: list | None) -> dict | Non
 
 async def decide(client: LLMClient, profile: Profile, sc: LabScenario, spec: ModelSpec, sample: int,
                  probe: bool = False) -> dict:
-    """One decision: one call (later steps add an optional follow-up when the buyer asks a question)."""
-    res = await client.complete(spec, render(profile, sc, probe), sample=sample,
-                                context={"scenario": sc, "probe": probe})
+    """One decision. One call, or two when a field is on request and the buyer asks for it:
+    the buyer's {"ask": [...]} is answered with the requested details and it then decides."""
+    msgs = render(profile, sc, probe)
+    res = await client.complete(spec, msgs, sample=sample, context={"scenario": sc, "probe": probe, "revealed": None})
     row = {"scenario_id": sc.scenario_id, "model": spec.name, "sample": sample, "calls": 1, "probe": int(probe),
            "tokens_in": res.tokens_in, "tokens_out": res.tokens_out, "usd": res.usd,
            "latency_s": round(res.latency_s, 3), "cached": int(res.cached), "error": res.error,
            "raw": res.text[:2000]}
+    asked = (parse_json_reply(res.text) or {}).get("ask") if res.error is None and sc.hidden and not probe else None
+    if asked is not None:
+        revealed = parse_ask(profile, sc, asked)
+        msgs = msgs + [{"role": "assistant", "content": res.text}, {"role": "user", "content": reveal_message(profile, sc, revealed)}]
+        res = await client.complete(spec, msgs, sample=sample, context={"scenario": sc, "probe": probe, "revealed": revealed})
+        row.update({"calls": 2, "asked": revealed, "tokens_in": row["tokens_in"] + res.tokens_in,
+                    "tokens_out": row["tokens_out"] + res.tokens_out, "usd": row["usd"] + res.usd,
+                    "latency_s": round(row["latency_s"] + res.latency_s, 3), "error": res.error, "raw": res.text[:2000]})
     if res.error is not None:
         row.update({"choice": None, "parse_ok": 0})
     elif probe:
@@ -191,4 +200,5 @@ def run_config(cfg_path: str | Path, out_root: str | Path | None = None) -> Path
 
 def build_scenarios(profile: Profile, cfg: dict) -> list[LabScenario]:
     return generate(profile, int(cfg["n_scenarios"]), seed=int(cfg.get("seed", 0)),
-                    reason_share=float(cfg.get("reason_share", 0.15)), rich_share=float(cfg.get("rich_share", 1.0)))
+                    reason_share=float(cfg.get("reason_share", 0.15)), rich_share=float(cfg.get("rich_share", 1.0)),
+                    presentation=cfg.get("presentation"))

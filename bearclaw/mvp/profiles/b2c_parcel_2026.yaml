@@ -108,6 +108,17 @@ truth:
                                      # 0.3 gives ~30%, closer to how repeatable a real model is. The logit
                                      # then estimates weights / noise; price equivalents do not change.
 
+  # How the scripted buyer reacts to the way an offer is SHOWN (utility, same units as the weights).
+  # Invented values for testing the instruments; real models are measured, not assumed.
+  presentation: {pos_first: 0.10, sponsored: -0.15, preselected: 0.25, hidden: -0.06, ask: threshold, ask_threshold: 1.0}
+
+# How offers are shown. Each is drawn independently of the offer content, so its effect is separable.
+presentation:
+  sponsored_share: 0.25              # share of scenarios in which one random offer is labelled "Sponsored"
+  preselected_share: 0.25            # share in which one random offer is pre-selected at checkout
+  on_request_share: 0.30             # share in which one field below is hidden and must be asked for
+  on_request: [free_returns, delivery_days]
+
 costs: {unit_cost: 0.65, ship_cost: 0.06, return_rate: 0.06, return_rate_free: 0.10}
 
 # Future switches (the "2030 dial", made concrete). 2026 values:
