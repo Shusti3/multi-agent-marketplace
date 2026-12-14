@@ -58,8 +58,8 @@ def check_confirmatory(cfg: dict) -> None:
     problems = []
     if len(models) != 4:
         problems.append(f"needs exactly 4 models, has {len(models)}")
-    if len({m.get("base_url_env") or m.get("provider") for m in models}) < 3:
-        problems.append("needs models from at least 3 providers")
+    if len({m.get("maker") or m.get("base_url_env") or m.get("provider") for m in models}) < 3:
+        problems.append("needs models from at least 3 providers (set `maker:` when several share one endpoint)")
     problems += [f"model {m.get('name')} has no 'reasoning' setting" for m in models if not m.get("reasoning")]
     if int(cfg.get("design", 1)) < 2:
         problems.append("confirmatory run must use design 2 (amended pre-registration)")

@@ -112,7 +112,11 @@ def prereg_model_verdict(point: dict, boot: pd.DataFrame) -> dict:
     return out
 
 
-def prereg_summary(verdicts: dict[str, dict]) -> list[str]:
+CONFIRMATORY_MODELS = 4
+CONFIRMATORY_MIN_DECISIONS = 1000   # per model (registered: 1,200 scenarios)
+
+
+def prereg_summary(verdicts: dict[str, dict], decisions_per_model: dict[str, int] | None = None) -> list[str]:
     n = len(verdicts)
     need = int(np.ceil(MODEL_SHARE * n))
     h1 = sum(v["h1"] for v in verdicts.values())
@@ -132,9 +136,19 @@ def prereg_summary(verdicts: dict[str, dict]) -> list[str]:
                (True, False): "H1 only: seller offer optimizer; group price is not a pick lever",
                (False, True): "H2 only: group price layer, if the Q4 fill math holds",
                (False, False): "H0: only raw price (and trust) move the pick; stop and move to the cost side"}[(H1, H2)]
+    small = [m for m, k in (decisions_per_model or {}).items() if k < CONFIRMATORY_MIN_DECISIONS]
+    if n < CONFIRMATORY_MODELS or small or decisions_per_model is None:
+        why = []
+        if n < CONFIRMATORY_MODELS:
+            why.append(f"{n} of {CONFIRMATORY_MODELS} models")
+        if small:
+            why.append(f"under {CONFIRMATORY_MIN_DECISIONS} decisions for {', '.join(small)}")
+        if decisions_per_model is None:
+            why.append("decision counts unknown")
+        lines += ["", f"H1 passes in {h1}/{n} models, H2 in {h2}/{n}.",
+                  f"**EXPLORATORY ONLY ({'; '.join(why)}): no outcome is stated. Do not quote this table as a verdict.**"]
+        return lines
     lines += ["", f"H1 passes in {h1}/{n} models, H2 in {h2}/{n}. Outcome: **{outcome}**."]
-    if n < 4:
-        lines.append(f"Note: the registered test needs 4 models; this run has {n}, so the verdict is not confirmatory.")
     return lines
 
 
@@ -179,7 +193,8 @@ def report_q1(df: pd.DataFrame, exp: Path, reps: int) -> str:
             by_v.append({"vertical": v, **{k: round(r["coef"][k], 3) for k in ["ln_price_rel", "certified", "quote_7d", "free_returns", "group_any"]}})
         lines += ["", "By vertical (descriptive; inference uses the pooled model):", "", pd.DataFrame(by_v).to_markdown(index=False)]
     lines += side
-    lines += prereg_summary(verdicts)
+    counts = {m: int(g['decision_id'].nunique()) for m, g in df.groupby('model')}
+    lines += prereg_summary(verdicts, counts)
     (exp / "prereg_verdict.json").write_text(json.dumps(verdicts, indent=1))
     return "\n".join(lines)
 

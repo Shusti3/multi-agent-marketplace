@@ -116,6 +116,18 @@ not deviations. The confirmatory run uses `design: 2`; its prompts are pinned by
 
 Hypotheses, thresholds, sample size, models rule and stopping rule are unchanged.
 
+### Amendment 8 (2026-12-14, after the free exploratory Gemini pilot, before any confirmatory call)
+
+8. **Choice parsing.** The free pilot (gemini-3.1-flash-lite, 150 decisions, exploratory, never pooled)
+   showed 19 of 150 replies (12.7%) written as `"choice": "Offer C"` instead of `"C"`. Under the 5%
+   exclusion rule that model would have been dropped for a formatting habit, not a decision. The
+   parser now maps "C", "Offer C", "option c", "(C)", "C." and "none" / "no purchase" to the letter or
+   NONE (`normalize_choice` in `bcmvp/modules/choice.py`, tested). A reply naming two offers or only
+   prose is still a parse failure. Prompts and scenarios are unchanged (frozen hashes still pass).
+   Also from the same review: an empty reply (token cap or reasoning used all tokens) is now an error,
+   not a cached success; a provider error in a negotiation ends that case as "error", not as a buyer
+   walk; the report states an outcome only for 4 models with 1,000+ decisions each.
+
 ## Deviations
 
 None yet.

@@ -286,6 +286,9 @@ class LLMClient:
                     raise ValueError(f"unknown provider {spec.provider}")
                 usd = ti / 1e6 * spec.price_in + to / 1e6 * spec.price_out
                 return LLMResult(text, ti, to, usd, time.monotonic() - t0, False, attempts=attempt, status=200)
+            except EmptyReply as e:
+                last, status = f"EmptyReply: {e}"[:500], 200
+                break
             except Exception as e:  # noqa: BLE001 - retry any transport/provider error
                 last = f"{type(e).__name__}: {e}"[:500]
                 resp = getattr(e, "response", None)
@@ -330,6 +333,8 @@ class LLMClient:
         body.update({k: v for k, v in spec.extra.items() if k not in ("new_tokens_param", "batch_format")})
         data = await self._post(f"{base}/chat/completions", {"Authorization": f"Bearer {key}", "api-key": key}, body)
         text = data["choices"][0]["message"].get("content") or ""
+        if not text.strip():
+            raise EmptyReply(f"finish_reason={data['choices'][0].get('finish_reason')}")
         usage = data.get("usage") or {}
         return text, int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
 
@@ -343,11 +348,18 @@ class LLMClient:
             body["system"] = system
         if spec.temperature is not None:
             body["temperature"] = spec.temperature
-        body.update(spec.extra)
+        body.update({k: v for k, v in spec.extra.items() if k not in ("new_tokens_param", "batch_format")})
         data = await self._post(f"{base}/v1/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, body)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+        if not text.strip():
+            raise EmptyReply(f"stop_reason={data.get('stop_reason')}")
         usage = data.get("usage") or {}
         return text, int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0))
+
+
+class EmptyReply(RuntimeError):
+    """The provider answered 200 but with no text (token cap hit, or all tokens spent on reasoning).
+    Not retried (it would repeat) and never cached as a success."""
 
 
 def parse_json_reply(text: str) -> dict | None:

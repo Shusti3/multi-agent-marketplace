@@ -171,11 +171,12 @@ class Optimizer:
 
 def fit_run(exp: Path, model: str | None = None, reps: int = 200) -> tuple[dict, pd.DataFrame]:
     """Fit the pick model on a Q1 run folder; returns point weights and bootstrap draws."""
-    from ..analyze import q1_prepare
+    from ..analyze import primary_sample, q1_prepare
     df = pd.read_json(exp / "decisions.jsonl", lines=True)
     if model:
         df = df[df["model"] == model]
     df, feats = q1_prepare(df)
+    df = primary_sample(df)  # same sample as the registered analysis: probes and think-aloud excluded
     if df[df["is_none"] == 1]["chosen"].sum() < 5:  # NONE not identified: share among sellers only
         df, feats = df[df["is_none"] == 0], [f for f in feats if f != "is_none"]
     return fit(df, feats)["coef"], cluster_bootstrap(df, feats, reps=reps)

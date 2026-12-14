@@ -95,6 +95,9 @@ async def negotiate(client: LLMClient, case: Case, arm: str, seller: ModelSpec, 
     tokens = 0
     for rnd in range(MAX_ROUNDS):
         b = await client.complete(buyer, b_msgs, sample=sample, context={"case": case, "role": "buyer", "round": rnd, "transcript": transcript})
+        if b.error is not None:  # provider failure is not a buyer decision: excluded in analysis
+            outcome.update(rounds=rnd, end="error", error=b.error)
+            break
         bj = parse_json_reply(b.text) or {"action": "walk", "message": "(unparseable)"}
         tokens += b.tokens_in + b.tokens_out
         transcript.append({"who": "buyer", **bj})
@@ -111,6 +114,9 @@ async def negotiate(client: LLMClient, case: Case, arm: str, seller: ModelSpec, 
             user_turn += f"\n[Pricing system: offer exactly ${schedule_price(case, rnd, case.qty):.2f} per unit for qty {case.qty}.]"
         s_msgs.append({"role": "user", "content": user_turn})
         s = await client.complete(seller, s_msgs, sample=sample, context={"case": case, "arm": arm, "role": "seller", "round": rnd, "transcript": transcript})
+        if s.error is not None:
+            outcome.update(rounds=rnd, end="error", error=s.error)
+            break
         sj = parse_json_reply(s.text) or {"action": "end", "message": "(unparseable)"}
         tokens += s.tokens_in + s.tokens_out
         if sj.get("action") == "offer":

@@ -28,6 +28,8 @@ class CostModel:
     volume_tier: float = 0.01          # expected give-away of the 3+ tier on a 1-unit request
     group_take: float = 0.6            # share of pickers who take the group option
     group_fill: float = 0.5            # chance the group fills
+    group_walk: float = 0.7            # share of group takers whose order is LOST when the group does not fill
+    return_recovery: float = 1.0       # share of unit cost recovered from a returned item (1 = resold as new)
     extra: dict = field(default_factory=dict)  # any other term -> cost per order
 
     def term_cost(self, terms: dict, price_rel: float) -> float:
@@ -35,13 +37,17 @@ class CostModel:
         if terms.get("free_shipping"):
             c += self.ship_cost
         rr = self.return_rate_free if terms.get("free_returns") else self.return_rate
-        c += rr * (self.return_handling + (self.return_ship if terms.get("free_returns") else 0.0))
+        # a return refunds the price and gives back (part of) the unit: the margin of that sale is lost too
+        lost = price_rel - self.return_recovery * self.unit_cost
+        c += rr * (lost + self.return_handling + (self.return_ship if terms.get("free_returns") else 0.0))
         c += {"none": 0.0, "48h": self.quote_48h, "7d": self.quote_7d}[terms.get("quote", "none")]
         if terms.get("volume_tier"):
             c += self.volume_tier
         g = terms.get("group_disc")
         if g:
-            c += self.group_take * self.group_fill * g * price_rel
+            c += self.group_take * self.group_fill * g * price_rel  # discount paid when the group fills
+            # group fails: a share of takers walk, and that order's margin is gone
+            c += self.group_take * (1 - self.group_fill) * self.group_walk * max(price_rel - self.unit_cost, 0.0)
         for k, v in self.extra.items():
             if terms.get(k):
                 c += v

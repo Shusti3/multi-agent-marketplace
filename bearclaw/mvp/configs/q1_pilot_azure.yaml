@@ -4,6 +4,8 @@
 # Env (in ~/BearClaw/marketplace-battle-test/.env on the Mac, never in git):
 #   AZURE_OPENAI_BASE_URL=https://<resource>.openai.azure.com/openai/v1
 #   AZURE_OPENAI_API_KEY=<key>
+# Newer GPT models reject max_tokens: new_tokens_param sends max_completion_tokens; 3000 leaves room for
+# reasoning tokens (an empty reply is now an error, not a silent success).
 # Cloud sessions cannot reach *.azure.com, so this runs on the Mac (API calls only, no local model).
 experiment: q1_pilot_azure
 question: q1
@@ -14,6 +16,8 @@ seed: 11
 samples: 1
 models:
   - {name: azure-strong, provider: openai, model: bc-strong, base_url_env: AZURE_OPENAI_BASE_URL,
-     api_key_env: AZURE_OPENAI_API_KEY, concurrency: 8, reasoning: "provider default"}
+     api_key_env: AZURE_OPENAI_API_KEY, concurrency: 8, reasoning: "provider default",
+     max_tokens: 3000, extra: {new_tokens_param: true}}
   - {name: azure-mid, provider: openai, model: bc-mid, base_url_env: AZURE_OPENAI_BASE_URL,
-     api_key_env: AZURE_OPENAI_API_KEY, concurrency: 8, reasoning: "provider default"}
+     api_key_env: AZURE_OPENAI_API_KEY, concurrency: 8, reasoning: "provider default",
+     max_tokens: 3000, extra: {new_tokens_param: true}}

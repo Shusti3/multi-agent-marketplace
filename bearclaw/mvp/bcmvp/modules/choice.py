@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +128,27 @@ def rows_for(sc: Scenario, model: str, sample: int, choice: str | None, reason: 
     return rows
 
 
+_CHOICE_RE = re.compile(r"^(?:offer|option|seller)?\s*[\"'(\[]?\s*([A-Z])\s*[\"')\].:]?(?:\s.*)?$", re.I)
+_NONE_WORDS = {"NONE", "NO PURCHASE", "NO OFFER", "NOTHING", "NO", "NULL", "BUY NOTHING"}
+
+
+def normalize_choice(raw: Any, letters: set[str]) -> str | None:
+    """Map a model's "choice" value to an offer letter or NONE (amendment 8, registered 2026-12-14
+    before the first confirmatory call). Accepts "C", "Offer C", "option c", "(C)", "C." and
+    "none" / "no purchase"; anything else (two letters, prose) stays a parse failure."""
+    if raw is None:
+        return None
+    t = str(raw).strip()
+    if t.upper() in letters:
+        return t.upper()
+    if t.upper().rstrip(".") in _NONE_WORDS and "NONE" in letters:
+        return "NONE"
+    m = _CHOICE_RE.match(t)
+    if m and m.group(1).upper() in letters and len(re.findall(r"\b[A-D]\b", t.upper())) <= 1:
+        return m.group(1).upper()
+    return None
+
+
 async def run_choices(
     client: LLMClient, scenarios: list[Scenario], models: list[ModelSpec], samples: int, out_path: Path,
     collect: bool = True,
@@ -141,9 +163,7 @@ async def run_choices(
         res = await client.complete(spec, msgs, sample=s, context={"scenario": sc})
         parsed = parse_json_reply(res.text) if res.error is None else None
         letters = {o.letter for o in sc.offers} | {"NONE"}
-        choice = None
-        if parsed and str(parsed.get("choice", "")).strip().upper() in letters:
-            choice = str(parsed["choice"]).strip().upper()
+        choice = normalize_choice((parsed or {}).get("choice"), letters)
         meta = {
             "tokens_in": res.tokens_in,
             "tokens_out": res.tokens_out,
