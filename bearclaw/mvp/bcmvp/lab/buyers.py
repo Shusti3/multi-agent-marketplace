@@ -93,13 +93,15 @@ class ScriptedBuyer:
     second_noise > 0 makes the second choice sloppier than the first (to test rank_consistency).
     """
 
-    def __init__(self, profile: Profile, noise: float | None = None, second_noise: float = 0.0) -> None:
+    def __init__(self, profile: Profile, noise: float | None = None, second_noise: float = 0.0,
+                 override: dict[str, dict] | None = None) -> None:
         self.profile = profile
         self.noise = float(profile.truth.get("noise", 1.0)) if noise is None else noise
         self.second_noise = second_noise
+        self.override = override or {}      # buyer type -> weights that replace the profile's (to simulate drift)
 
     def weights(self, sc: LabScenario) -> dict[str, float]:
-        return self.profile.type_weights(sc.buyer_type, sc.intent)
+        return self.override.get(sc.buyer_type) or self.profile.type_weights(sc.buyer_type, sc.intent)
 
     def systematic(self, sc: LabScenario, revealed: tuple = ()) -> dict[str, float]:
         """Utility before noise: offer content plus presentation effects."""

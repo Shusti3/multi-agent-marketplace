@@ -272,6 +272,70 @@ def check_challenge() -> dict:
             "price_matches_truth": price_ok}
 
 
+def panel_coef(p: Profile, n: int = 1500, seed: int = 60) -> dict[str, float]:
+    """Pooled weights from a scripted "panel" run: the prior a seller would start from."""
+    sc = generate(p, n, seed=seed, presentation=PLAIN)
+    df = estimate.long_rows(p, sc, simulate(p, sc))
+    return estimate.fit(df, estimate.all_features(p, df))["coef"]
+
+
+def drifted(p: Profile, cands, direction: str):
+    """A changed buyer population. "lose": buyers get much more price sensitive and care less for
+    terms (the seller starts losing). "upside": they get less price sensitive (it could charge more)."""
+    from . import market
+    out = {}
+    for t in p.buyer_types:
+        w = dict(p.type_weights(t.name, "hot"))
+        if direction == "lose":
+            w.update({PRICE: w[PRICE] * 1.8, "free_returns": w["free_returns"] * 0.3, "purchase_count": w["purchase_count"] * 0.3, "none": 0.6})
+        else:
+            w.update({PRICE: w[PRICE] * 0.45, "free_returns": w["free_returns"] + 0.5, "purchase_count": w["purchase_count"] + 0.4, "none": -1.0})
+        out[t.name] = w
+    return market.Truth(p, cands, weights=out)
+
+
+@recovery("share_of_optimal_profit")
+def check_online() -> dict:
+    """The learner earns most of the possible profit and far more than a fixed list-price offer; a
+    panel prior helps at the start; forgetting pays after buyers change (both directions); the drift
+    alarm fires soon after buyers turn against the seller and stays quiet before."""
+    from . import market, online
+    p = load_profile(B2C)
+    c = market.Candidates(p)
+    truth, feats = market.Truth(p, c), c.features
+    vague = {**{f: 0.0 for f in feats}, PRICE: -10.0, "none": -2.0}
+    panel = online.panel_prior(p, panel_coef(p), feats)
+
+    def learner(prior, sd, forget, seed=0):
+        return online.ThompsonSeller(p, c, online.BayesLogit(feats, prior, sd=sd, forget=forget, seed=seed))
+
+    eps = market.episodes(p, 2400, seed=61)
+    stable = online.run_policy(learner(vague, 5.0, 0.995), eps, truth)
+    fixed = online.run_policy(online.FixedSeller(c), eps, truth)
+    early_vague = online.run_policy(learner(vague, 5.0, 0.995), eps[:150], truth)["share"]
+    early_panel = online.run_policy(learner(panel, np.array([0.3 * abs(panel[f]) + 0.3 for f in feats]), 0.995), eps[:150], truth)["share"]
+    gain, alarm_delay, false_alarms = {}, [], 0
+    for direction in ("lose", "upside"):
+        after = drifted(p, c, direction)
+        keep, fade = [], []
+        for seed in (62, 63):
+            e = market.episodes(p, 2000, seed=seed)
+            mon = online.DriftMonitor()
+            r0 = online.run_policy(learner(vague, 5.0, 1.0), e, truth, truth_after=after, drift_at=1200, monitor=mon)
+            r1 = online.run_policy(learner(vague, 5.0, 0.995), e, truth, truth_after=after, drift_at=1200)
+            keep.append(online.share_window(r0, 1200, 1700))
+            fade.append(online.share_window(r1, 1200, 1700))
+            false_alarms += sum(a <= 1200 for a in r0["alarms"])
+            if direction == "lose":
+                alarm_delay.append(min([a - 1200 for a in r0["alarms"] if a > 1200], default=10**6))
+        gain[direction] = float(np.mean(fade) - np.mean(keep))
+    ok = (online.share_window(stable, 800, 2400) > 0.72 and stable["share"] > 4 * fixed["share"] and early_panel > early_vague
+          and gain["lose"] > 0.02 and gain["upside"] > 0.02 and max(alarm_delay) < 150 and false_alarms <= 1)
+    return {"ok": bool(ok), "learner_share": online.share_window(stable, 800, 2400), "fixed_share": fixed["share"],
+            "first150_vague": early_vague, "first150_panel": early_panel, "forget_gain_lose": gain["lose"],
+            "forget_gain_upside": gain["upside"], "alarm_delay_max": int(max(alarm_delay)), "false_alarms": int(false_alarms)}
+
+
 def run_all(verbose: bool = False) -> bool:
     ok = True
     for name in sorted(ESTIMATORS):

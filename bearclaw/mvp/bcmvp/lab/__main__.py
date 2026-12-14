@@ -33,6 +33,18 @@ def cmd_selfcheck(a: argparse.Namespace) -> None:
     raise SystemExit(0 if ok else 1)
 
 
+def cmd_fees(a: argparse.Namespace) -> None:
+    from . import online
+    from .profile import load_profile
+    from .run import ROOT
+    rows = online.fee_response(load_profile(ROOT / a.profile), [float(x) for x in a.fees.split(",")], n=a.episodes)
+    print("fee    profit/episode  price  win rate  profit kept  loss won back by re-pricing")
+    for r in rows:
+        rec = "   n/a" if r["recovered"] != r["recovered"] else f"{100 * r['recovered']:5.0f}%"
+        print(f"{100 * r['fee']:3.0f}%   {r['profit']:.4f}          {r['price']:.3f}  {100 * r['win_rate']:5.1f}%    "
+              f"{100 * r['kept']:5.1f}%       {rec}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -45,6 +57,11 @@ def main() -> None:
         r.set_defaults(fn=fn)
     sub.add_parser("ledger", help="print the cumulative run ledger").set_defaults(fn=cmd_ledger)
     sub.add_parser("selfcheck", help="run every estimator on scripted data with a known answer").set_defaults(fn=cmd_selfcheck)
+    r = sub.add_parser("fees", help="what a channel commission does to the seller's best offer and profit (scripted truth)")
+    r.add_argument("profile")
+    r.add_argument("--fees", default="0,0.1,0.2,0.3")
+    r.add_argument("--episodes", type=int, default=400)
+    r.set_defaults(fn=cmd_fees)
     a = p.parse_args()
     a.fn(a)
 

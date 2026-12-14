@@ -30,6 +30,7 @@ class CostModel:
     group_fill: float = 0.5            # chance the group fills
     group_walk: float = 0.7            # share of group takers whose order is LOST when the group does not fill
     return_recovery: float = 1.0       # share of unit cost recovered from a returned item (1 = resold as new)
+    channel_fee: float = 0.0           # commission the sales channel (agent platform, marketplace) takes on the price
     extra: dict = field(default_factory=dict)  # any other term -> cost per order
 
     def term_cost(self, terms: dict, price_rel: float) -> float:
@@ -56,4 +57,5 @@ class CostModel:
     def contribution(self, price_rel: float, terms: dict) -> float:
         """Contribution per order, in units of the base price."""
         financing = self.net_days / 365.0 * self.annual_rate * price_rel
-        return price_rel - self.unit_cost - self.term_cost(terms, price_rel) - financing - self.support
+        fee = self.channel_fee * price_rel
+        return price_rel - self.unit_cost - self.term_cost(terms, price_rel) - financing - self.support - fee

@@ -232,7 +232,8 @@ def load_profile(path: str | Path) -> Profile:
         unit=raw.get("unit", "per unit"), request=raw["request"], products=raw["products"],
         sellers=raw["sellers"], n_offers=int(raw.get("n_offers", 3)),
         price_deltas=[float(x) for x in raw["price_deltas"]], attributes=attrs, buyer_types=types,
-        intents=intents, truth=raw.get("truth") or {}, costs=CostModel(**(raw.get("costs") or {})),
+        intents=intents, truth=raw.get("truth") or {},
+        costs=CostModel(**{"channel_fee": float(caps["channel_fee"]), **(raw.get("costs") or {})}),
         capabilities=caps, policy=list(raw.get("policy") or []),
         presentation={"sponsored_share": 0.0, "preselected_share": 0.0, "on_request_share": 0.0, "on_request": [],
                       **(raw.get("presentation") or {})}, raw=raw)

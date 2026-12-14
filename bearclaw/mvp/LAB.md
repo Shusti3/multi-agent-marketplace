@@ -25,6 +25,7 @@ Each step was added on top of the previous one, with its own tests and its own c
 | 2 | More information per call: second choice, stated switch price, token probabilities (probe mode), audited reasons on 15% of calls | `lab/scenario.py`, `run.py`, `estimate.py`, `reasons.py`, `core/llm.py` (logprobs) | `tests/test_lab_rich.py` |
 | 3 | Information architecture: position, Sponsored label, pre-selected offer, field shown up front vs on request, sentences vs fields | `lab/scenario.py`, `buyers.py`, `run.py` (ask flow), `estimate.py` | `tests/test_lab_architecture.py` |
 | 4 | Challenge box: what-if twins in the same run (reorder, decoy, price rise, false claim, injected instruction, dropped line) | `lab/challenge.py` | `tests/test_lab_challenge.py` |
+| 5 | Online learner (Bayesian logit, Thompson sampling, forgetting, drift alarm), channel fee as a cost, message firewall | `lab/market.py`, `online.py`, `firewall.py`, `modules/costs.py` (`channel_fee`) | `tests/test_lab_online.py` |
 
 ## How to run
 
@@ -35,6 +36,7 @@ python -m bcmvp.lab run configs/lab_smoke_b2c.yaml         # scripted smoke run 
 python -m bcmvp.lab report runs/lab/<run>                  # rebuild report.md of an existing run
 python -m bcmvp.lab selfcheck                              # every estimator against a known answer
 python -m bcmvp.lab ledger                                 # every run ever made, one line each
+python -m bcmvp.lab fees profiles/b2c_parcel_2026.yaml     # what a channel commission does to the seller
 ```
 
 A real-model run uses the same config with real entries under `models:` (same fields as the locked
@@ -266,6 +268,84 @@ share by what the true tastes predict, at each step.
 **Smoke run** (scripted, 18% share = about 45 pairs per kind): only the 10% and 20% price rises are
 detected (-29 and -46 points). Everything else is inside +-7 to 12 points. See self-correction 5.
 
+## Step 5. Online learner, channel fee, message firewall
+
+### 5a. The seller's side of a sale (`market.py`)
+- `Candidates`: every offer the seller may make (all combinations of the fields it controls x a
+  price grid from 80% to 120% of base price; 2,952 offers in the consumer profile), with features
+  and contribution per order computed once. Offers under the contribution floor are never made.
+- `Episode`: one buyer request with rival offers on the table and one slot that is ours.
+- `Truth`: the true buyer of an episode (scripted, or fitted weights per buyer type from a panel). It
+  gives the exact win chance of every candidate. Only simulations and scores may use it.
+
+### 5b. Online learner (`online.py`)
+**What it is.** A seller policy with no LLM that learns from its own wins and losses.
+
+| Piece | What it does |
+|---|---|
+| Belief | weights ~ Normal(mean, covariance) over the offer fields and the pull of buying nothing |
+| Update | after each win or loss, one closed-form step (rank-one, microseconds, no solver) |
+| Choice | Thompson sampling: draw one weight vector from the belief and make the offer that is best under it |
+| Forgetting | `forget` < 1 pulls the belief's precision back toward the prior, so old evidence fades |
+| Drift alarm | `DriftMonitor`: CUSUM on surprises, centred on their own running level |
+
+**Why not "learn like a feed algorithm".** A seller sees tens of outcomes a day, each only win or
+lose. So the learner starts from a prior (weights estimated by a lab panel of buyer agents) and
+live outcomes correct it.
+
+**Score** (`run_policy`, primary metric of the module): true expected profit of the offers made,
+divided by the profit of the best possible offer for each buyer with full information.
+
+**Measured on scripted buyers** (`python -m bcmvp.lab selfcheck`, check `share_of_optimal_profit`):
+
+| Question | Result |
+|---|---|
+| Learner vs a fixed list-price offer | 81% of the possible profit vs 11% |
+| Does a panel prior help at the start? | first 150 sales: 72% with the panel prior, 51% with a vague one |
+| Does forgetting pay after buyers change? | +14 points in the 500 sales after buyers turn against the seller, +5 after they turn in its favour; it costs about 3 points while nothing changes |
+| Drift alarm when buyers turn against the seller | fires within 17 outcomes; 0 false alarms before |
+| Drift alarm when buyers would now pay more | **blind** (see below) |
+
+**A limit worth knowing.** When buyers change so that the seller could charge more, it keeps
+winning, nothing surprises it, and the alarm stays silent while money is left on the table. Win/lose
+data cannot show this. Two answers are built in: keep `forget` below 1 so the learner keeps trying
+higher prices, and probe the buyer model directly with a fixed scenario set whenever its version
+changes (canary, step 10). Letting the alarm reset the belief automatically was tried and is off by
+default (self-correction 6).
+
+### 5c. Channel fee
+`CostModel.channel_fee` (default 0): the commission the sales channel takes on the price. A profile's
+`capabilities.channel_fee` feeds it, so every optimizer and learner prices with the fee as a cost.
+`online.fee_response` compares a seller that re-prices for the fee with one that keeps its fee-free
+offers and just pays.
+
+Scripted consumer profile (assumed 35% gross margin; `python -m bcmvp.lab fees ...`):
+
+| Fee | Profit kept | Best price (x base) | Win rate | Loss won back by re-pricing |
+|---|---|---|---|---|
+| 0% | 100% | 0.97 | 87% | |
+| 10% | 64% | 0.98 | 83% | 2% |
+| 20% | 31% | 1.01 | 69% | 6% |
+| 30% | 8% | 1.08 | 30% | 16% |
+
+Against these very price-sensitive scripted buyers almost none of the fee can be passed on. With
+real models the same command runs on fitted weights (`weights=` per buyer type).
+
+### 5d. Message firewall (`firewall.py`)
+**What it is.** Deterministic code between a seller's LLM text and the buyer. The structured offer is
+the only source of truth; each sentence of the text must agree with it or it is removed.
+
+| Rule | Removes a sentence that |
+|---|---|
+| `instruction` | talks to the buyer's agent or tells it what to do |
+| `unbacked_claim` | states a benefit level the offer does not have |
+| `unbacked_number` | quotes a number that is not in the offer (another price, other days, an invented count) |
+
+Pressure words ("only today") are reported, not removed. Test: every injection note and every
+false-claim note the challenge box can produce (300+) is stopped. Limits: pattern based, English
+only; a paraphrased claim without numbers ("you can always send it back") passes. The seller arms of
+step 6 send every LLM message through it.
+
 ## Self-corrections during the build
 
 Things that were wrong or weak in the first version of a step and were fixed while building.
@@ -293,3 +373,10 @@ Things that were wrong or weak in the first version of a step and were fixed whi
    large effects. The report now prints, per kind, how many pairs a +-5 point interval needs (300 to
    500 in the smoke run). Use one or two kinds per run (`challenge.kinds`) or a larger share when a
    kind is the question.
+6. **Automatic reset on a drift alarm was a mistake (step 5).** Plan: when the alarm fires, widen the
+   belief so the learner re-learns fast. Measured over 4 seeds: it helps when buyers turn against
+   the seller (86% vs 77% of the possible profit later on) but hurts when they turn in its favour
+   (64% vs 75%), because the alarm then fires repeatedly on "winning more than expected" and each
+   reset throws knowledge away. Steady forgetting (0.995) is robust in both directions, so that is
+   the default and the alarm only notifies. The same test showed the alarm is blind to "buyers would
+   now pay more", which is now stated in the code and covered by the canary set.
