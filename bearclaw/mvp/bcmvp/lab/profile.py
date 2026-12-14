@@ -150,6 +150,11 @@ class Profile:
             raise ValueError(f"profile {self.name}: weights for unknown features {sorted(unknown)}")
         return w
 
+    def true_coef(self, type_name: str, intent: str | None = None) -> dict[str, float]:
+        """What a logit should estimate for a scripted buyer: its weights divided by the noise scale."""
+        noise = float(self.truth.get("noise", 1.0))
+        return {k: v / noise for k, v in self.type_weights(type_name, intent).items()}
+
     # ---- seller economics -----------------------------------------------------------------
     def contribution(self, price_rel: float, attrs: dict) -> float:
         """Seller contribution per order, in units of the base price, after every cost of the offer."""

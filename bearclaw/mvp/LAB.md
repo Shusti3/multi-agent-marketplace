@@ -21,6 +21,7 @@ Each step was added on top of the previous one, with its own tests and its own c
 | Step | What | Module | Tests |
 |---|---|---|---|
 | 0 | Foundation: profile-driven scenarios, scripted buyers with known tastes, runner, estimator | `lab/profile.py`, `scenario.py`, `buyers.py`, `run.py`, `estimate.py` | `tests/test_lab_foundation.py` |
+| 1 | Measurement quality: A/A noise floor, one declared primary metric, Holm for the rest, a known-answer check for every estimator, run ledger | `lab/quality.py`, `recovery.py`, `ledger.py`, `report.py` | `tests/test_lab_quality.py` |
 
 ## How to run
 
@@ -28,7 +29,9 @@ Each step was added on top of the previous one, with its own tests and its own c
 cd bearclaw/mvp
 python -m pytest -q tests                                  # all tests, no network
 python -m bcmvp.lab run configs/lab_smoke_b2c.yaml         # scripted smoke run + report
-python -m bcmvp.lab report runs/lab/<run>                  # report on an existing run
+python -m bcmvp.lab report runs/lab/<run>                  # rebuild report.md of an existing run
+python -m bcmvp.lab selfcheck                              # every estimator against a known answer
+python -m bcmvp.lab ledger                                 # every run ever made, one line each
 ```
 
 A real-model run uses the same config with real entries under `models:` (same fields as the locked
@@ -85,7 +88,54 @@ truth.
 free returns is worth 6.7% of price [4.2%, 8.6%], each extra delivery day costs 1.8%, a 7-day price
 lock is worth 4.1%. These are the scripted buyers' built-in tastes read back; not a finding.
 
+## Step 1. Measurement quality
+
+**What it is.** Four guards that decide whether a number from the lab can be trusted. Every later
+step uses them.
+
+| Guard | Question it answers | Where |
+|---|---|---|
+| A/A flip rate | If I ask the same model the same prompt twice, how often does the choice change? | `quality.aa_agreement` (needs `samples: 2`) |
+| Noise floor | How far apart do two random halves of the same run land? | `quality.noise_floor` |
+| One primary metric | Which single number was this run about, fixed before it ran? | `primary:` in the config, `quality.declare_primary` |
+| Holm correction | With many secondary numbers, which survive after correcting for the number of looks? | `quality.secondary` |
+| Recovery check | Does each estimator return the right answer when the answer is known? | `@estimator` + `@recovery`, `lab/recovery.py` |
+| Run ledger | What was run, when, on which code, profile and model version, for how much? | `ledger/runs.jsonl`, `lab/ledger.py` |
+
+**Why.** A buyer model that changes its mind on a repeat call in 20% of cases makes a 15% "effect" of a
+manipulation meaningless. Without a number for the noise, every later result is a guess. Without one
+metric fixed up front, a run with 30 numbers always "finds" something.
+
+**How it works.**
+- A run config must carry `primary: {module: ..., ...}`. The runner validates it and writes it to
+  `manifest.json` before the first call (`run.run_config`). Each module has exactly one primary
+  metric, registered in `quality.PRIMARY`; a second registration for the same module is an error.
+- With `samples: 2` each prompt is called twice. `aa_agreement` reports how often the two calls
+  disagree, with a Wilson interval. This is the baseline for every twin test in step 4.
+- `noise_floor` splits the scenarios into two random halves (60 to 100 times), fits both, and takes
+  the 95th percentile of the gap between the halves' price equivalents. A difference between two real
+  conditions of that size is noise.
+- `report.py` prints the primary metric first, then the A/A check, then every field with its
+  interval, its noise floor and its Holm-adjusted p-value. The same text is saved as `report.md`.
+- `recovery.py` holds one known-answer check per estimator. `tests/test_lab_quality.py` fails if an
+  estimator was registered without one. Current checks: `value_table` (truth inside the interval),
+  `aa_flip_rate` (equals the logit's own disagreement rate), `noise_floor` (independent half-size
+  runs stay inside it in 98% of field-pairs; it shrinks when the sample grows).
+- The ledger gets one line per run. Real-model runs are appended automatically by `run` and
+  `report`; scripted runs only with `--ledger`.
+
+**Smoke run** (1,500 scenarios, 2 calls each, scripted): primary = free returns, worth 5.9% of price
+[5.1%, 6.5%]; A/A flip rate 28.3% [26.1%, 30.7%]; noise floor for free returns 1.4 points.
+
 ## Self-corrections during the build
 
 Things that were wrong or weak in the first version of a step and were fixed while building.
 
+1. **Stale scripted answers from the cache (step 1).** The call cache is keyed by the prompt. A scripted
+   buyer's answer also depends on the profile's true weights, so after editing a profile the smoke run
+   printed the old numbers. Fix: the profile hash is part of a scripted model's cache key
+   (`run.model_specs`). Real models are unaffected.
+2. **Scripted buyers were far noisier than real models (step 1).** With textbook logit noise two calls
+   on the same prompt disagreed 60% of the time, which would drown every twin test. The profile's
+   noise scale is now 0.3 (about 30% disagreement) and `Profile.true_coef` gives what the logit
+   should estimate (weights / noise).

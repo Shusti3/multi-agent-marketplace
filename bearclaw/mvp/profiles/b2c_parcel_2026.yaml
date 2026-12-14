@@ -98,7 +98,9 @@ intents:
 
 truth:
   weights: {ln_price: -8.0, free_returns: 0.45, delivery_days: -0.12, "price_lock=48h": 0.10, "price_lock=7d": 0.20, volume_tier: 0.10, purchase_count: 0.30}
-  noise: 1.0                         # Gumbel scale (1 = standard logit)
+  noise: 0.3                         # Gumbel scale. 1 = textbook logit (two calls on one prompt disagree ~60%);
+                                     # 0.3 gives ~30%, closer to how repeatable a real model is. The logit
+                                     # then estimates weights / noise; price equivalents do not change.
 
 costs: {unit_cost: 0.65, ship_cost: 0.06, return_rate: 0.06, return_rate_free: 0.10}
 

@@ -12,6 +12,7 @@ import pandas as pd
 
 from ..analysis import clogit
 from .profile import NONE, PRICE, Profile
+from .quality import estimator
 from .scenario import LabScenario
 
 
@@ -46,6 +47,7 @@ def fit(df: pd.DataFrame, features: list[str]) -> dict:
     return clogit.fit(df, usable(df, features))
 
 
+@estimator("value_table")
 def value_table(profile: Profile, df: pd.DataFrame, reps: int = 200, seed: int = 0) -> pd.DataFrame:
     """Weight and price equivalent of every feature, with 95% cluster-bootstrap intervals."""
     t = clogit.summarize(df, usable(df, profile.features()), reps=reps, seed=seed)

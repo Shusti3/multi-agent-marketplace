@@ -4,6 +4,7 @@ run: lab_smoke_b2c
 profile: profiles/b2c_parcel_2026.yaml
 n_scenarios: 1500
 seed: 7
-samples: 1
+samples: 2                 # 2 calls per prompt = an A/A check comes free with the run
+primary: {module: choice, term: free_returns}   # the one number this run is about, fixed up front
 models:
   - {name: scripted, provider: scripted}

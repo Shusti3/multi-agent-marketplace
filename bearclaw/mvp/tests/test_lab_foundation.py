@@ -88,7 +88,7 @@ def test_scripted_buyer_tastes_are_recovered(tmp_path):
     rows = scripted_run(p, scenarios, tmp_path)
     assert all(r["parse_ok"] for r in rows)
     res = estimate.fit(estimate.long_rows(p, scenarios, rows), p.features())
-    truth = p.type_weights("risk_averse", "hot")
+    truth = p.true_coef("risk_averse", "hot")
     for f, b in res["coef"].items():
-        assert abs(b - truth[f]) < 4 * res["se"][f] + 0.02, (f, b, truth[f], res["se"][f])
+        assert abs(b - truth[f]) < 4 * res["se"][f] + 0.05, (f, b, truth[f], res["se"][f])
     assert res["n_decisions"] == len(scenarios) > 1000

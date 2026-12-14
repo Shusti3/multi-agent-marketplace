@@ -4,38 +4,47 @@ from __future__ import annotations
 
 import argparse
 
-from . import estimate
-from .run import load_run, run_config
+from . import ledger, report
+from .run import run_config
 
 
 def cmd_run(a: argparse.Namespace) -> None:
     run_dir = run_config(a.config)
-    print(f"run folder: {run_dir}")
-    cmd_report(argparse.Namespace(run_dir=str(run_dir), reps=a.reps))
+    print(f"run folder: {run_dir}\n")
+    cmd_report(argparse.Namespace(run_dir=str(run_dir), reps=a.reps, ledger=a.ledger))
 
 
 def cmd_report(a: argparse.Namespace) -> None:
-    profile, scenarios, decisions, manifest = load_run(a.run_dir)
-    df = estimate.long_rows(profile, scenarios, decisions)
-    print(f"{manifest['run']}: profile {profile.name}, {manifest['n_scenarios']} scenarios, "
-          f"{len(decisions)} decisions, ${manifest.get('usd', 0)}")
-    for model, g in df.groupby("model"):
-        t = estimate.value_table(profile, g, reps=a.reps)
-        print(f"\nmodel {model} ({t.attrs['n_decisions']} decisions): value of each offer field")
-        print(t[["term", "coef", "price_equiv", "pe_lo", "pe_hi"]].to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+    rep = report.write(a.run_dir, reps=a.reps)
+    print(rep["markdown"])
+    e = ledger.entry(rep["manifest"], primary=rep["primary"])
+    if e["kind"] == "real" or a.ledger:      # real-model runs always enter the ledger
+        print("ledger: appended" if ledger.append(e) else "ledger: already there")
+
+
+def cmd_ledger(a: argparse.Namespace) -> None:
+    t = ledger.table()
+    print(t.to_string(index=False) if len(t) else "ledger is empty")
+
+
+def cmd_selfcheck(a: argparse.Namespace) -> None:
+    from . import recovery
+    ok = recovery.run_all(verbose=True)
+    raise SystemExit(0 if ok else 1)
 
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run", help="run a lab config and print the report")
-    r.add_argument("config")
-    r.add_argument("--reps", type=int, default=200)
-    r.set_defaults(fn=cmd_run)
-    r = sub.add_parser("report", help="report on an existing run folder")
-    r.add_argument("run_dir")
-    r.add_argument("--reps", type=int, default=200)
-    r.set_defaults(fn=cmd_report)
+    for name, fn, arg, hlp in (("run", cmd_run, "config", "run a lab config, write report.md, print it"),
+                               ("report", cmd_report, "run_dir", "rebuild the report of an existing run folder")):
+        r = sub.add_parser(name, help=hlp)
+        r.add_argument(arg)
+        r.add_argument("--reps", type=int, default=200, help="bootstrap repetitions")
+        r.add_argument("--ledger", action="store_true", help="append to the ledger even for a scripted run")
+        r.set_defaults(fn=fn)
+    sub.add_parser("ledger", help="print the cumulative run ledger").set_defaults(fn=cmd_ledger)
+    sub.add_parser("selfcheck", help="run every estimator on scripted data with a known answer").set_defaults(fn=cmd_selfcheck)
     a = p.parse_args()
     a.fn(a)
 

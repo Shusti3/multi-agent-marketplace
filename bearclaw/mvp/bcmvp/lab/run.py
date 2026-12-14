@@ -66,8 +66,15 @@ async def run_decisions(client: LLMClient, profile: Profile, scenarios: list[Lab
     return rows
 
 
-def model_specs(cfg_models: list[dict]) -> list[ModelSpec]:
-    return [ModelSpec(**m) for m in cfg_models]
+def model_specs(cfg_models: list[dict], profile: Profile | None = None) -> list[ModelSpec]:
+    """Model specs of a config. A scripted buyer's answer depends on the profile's truth, not only on
+    the prompt, so the profile hash goes into its cache key: editing a profile can never serve a
+    stale scripted answer from the cache. Real models are keyed by the prompt alone, as before."""
+    specs = [ModelSpec(**m) for m in cfg_models]
+    for m in specs:
+        if m.provider == "scripted" and profile is not None:
+            m.extra = {**m.extra, "truth": profile.sha()}
+    return specs
 
 
 def scripted_agents(profile: Profile, models: list[ModelSpec]) -> dict[str, Any]:
@@ -88,14 +95,16 @@ def run_config(cfg_path: str | Path, out_root: str | Path | None = None) -> Path
     """Run a lab config end to end and return the run folder."""
     cfg = yaml.safe_load(Path(cfg_path).read_text())
     profile = load_profile(ROOT / cfg["profile"])
+    from .quality import declare_primary          # the primary metric is fixed before any call is made
+    primary = declare_primary(cfg, profile)
     scenarios = build_scenarios(profile, cfg)
-    models = model_specs(cfg["models"])
+    models = model_specs(cfg["models"], profile)
     run_dir = Path(out_root or ROOT / "runs" / "lab") / cfg["run"]
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "scenarios.jsonl").write_text("".join(json.dumps(sc.to_dict()) + "\n" for sc in scenarios))
     manifest = {"run": cfg["run"], "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "commit": git_commit(),
                 "profile": profile.name, "profile_path": cfg["profile"], "profile_sha": profile.sha(),
-                "n_scenarios": len(scenarios), "samples": int(cfg.get("samples", 1)),
+                "primary": primary, "n_scenarios": len(scenarios), "samples": int(cfg.get("samples", 1)),
                 "models": [{"name": m.name, "provider": m.provider, "model": m.model, "reasoning": m.reasoning}
                            for m in models], "config": cfg}
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=1))
