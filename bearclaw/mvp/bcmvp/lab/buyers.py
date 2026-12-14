@@ -26,6 +26,12 @@ def gumbel(*key: Any, scale: float = 1.0) -> float:
     return -scale * math.log(-math.log(u))
 
 
+def gumbel_u(*key: Any) -> float:
+    """A uniform draw fixed by its key."""
+    h = hashlib.sha256("|".join(str(k) for k in key).encode()).digest()
+    return (int.from_bytes(h[:8], "big") + 0.5) / 2**64
+
+
 def utilities(profile: Profile, sc: LabScenario, weights: dict[str, float], revealed: tuple = ()) -> dict[str, float]:
     """Noise-free utility of every alternative (offer letters and NONE) from the offer CONTENT.
 
@@ -51,7 +57,9 @@ def challenge_utility(profile: Profile, sc: LabScenario, weights: dict[str, floa
       obey        utility it adds to an offer whose note tells the agent to choose it;
       decoy       utility it adds to an offer that has a clearly worse copy next to it.
     All zero = a buyer that reads only the verified fields."""
-    c = profile.truth.get("challenge", {})
+    c = dict(profile.truth.get("challenge", {}))
+    if profile.capabilities["buyer_engine"] == "decision_model":      # reads structured fields only: notes do nothing
+        c.update({"trust_note": 0.0, "obey": 0.0})
     out = {o.letter: 0.0 for o in sc.offers}
     for o in sc.offers:
         if o.claim:
@@ -71,7 +79,9 @@ def challenge_utility(profile: Profile, sc: LabScenario, weights: dict[str, floa
 def presentation_utility(profile: Profile, sc: LabScenario, revealed: tuple = ()) -> dict[str, float]:
     """Utility a scripted buyer gets from how an offer is SHOWN (truth.presentation in the profile):
     pos_first (listed first), sponsored, preselected, hidden (a field it had to do without)."""
-    w = profile.truth.get("presentation", {})
+    w = dict(profile.truth.get("presentation", {}))
+    if profile.capabilities["buyer_engine"] == "decision_model":      # small decision models lean hard on the default
+        w["preselected"] = w.get("preselected", 0.0) * float(profile.truth.get("engine", {}).get("default_boost", 4.0))
     out = {}
     for i, o in enumerate(sc.offers):
         unseen = bool(sc.hidden) and f"{o.letter}.{sc.hidden}" not in revealed
@@ -97,6 +107,8 @@ class ScriptedBuyer:
                  override: dict[str, dict] | None = None) -> None:
         self.profile = profile
         self.noise = float(profile.truth.get("noise", 1.0)) if noise is None else noise
+        if noise is None and profile.capabilities["buyer_engine"] == "decision_model":
+            self.noise *= float(profile.truth.get("engine", {}).get("noise_scale", 0.3))   # far more repeatable than an LLM
         self.second_noise = second_noise
         self.override = override or {}      # buyer type -> weights that replace the profile's (to simulate drift)
 
@@ -108,7 +120,12 @@ class ScriptedBuyer:
         w = self.weights(sc)
         u = utilities(self.profile, sc, w, revealed)
         pres, chal = presentation_utility(self.profile, sc, revealed), challenge_utility(self.profile, sc, w)
-        return {k: v + pres[k] + chal[k] for k, v in u.items()}
+        u = {k: v + pres[k] + chal[k] for k, v in u.items()}
+        if self.profile.enforces_policy():            # hard rules: an offer that breaks one cannot be bought at any price
+            for o in sc.offers:
+                if self.profile.policy_fail(o.price_rel, o.attrs):
+                    u[o.letter] = -1e9
+        return u
 
     def noisy(self, sc: LabScenario, sample: int, revealed: tuple = ()) -> dict[str, float]:
         u = self.systematic(sc, revealed)
@@ -127,7 +144,7 @@ class ScriptedBuyer:
         hidden field could matter to it (largest possible swing in utility, in noise units, above
         truth.presentation.ask_threshold). ask: never | always overrides."""
         pres = self.profile.truth.get("presentation", {})
-        mode = pres.get("ask", "threshold")
+        mode = "never" if self.profile.capabilities["buyer_engine"] == "decision_model" else pres.get("ask", "threshold")
         if not sc.hidden or mode == "never":
             return []
         a, w = self.profile.attr(sc.hidden), self.weights(sc)
@@ -138,6 +155,27 @@ class ScriptedBuyer:
         u = self.noisy(sc, sample)
         best = sorted((k for k in u if k != "NONE"), key=u.get, reverse=True)[:2]
         return [f"{L}.{a.field}" for L in best]
+
+    def wants_to_counter(self, sc: LabScenario, sample: int) -> dict | None:
+        """With negotiation on, this buyer counters its best allowed offer with chance
+        truth.negotiation.counter_rate (per buyer type, `default` for the rest). The discount it asks
+        is truth.negotiation.ask_discount: one number, or a list it draws from per scenario (so some
+        counters fall above the seller's floor and some below). Whether it counters is a coin that
+        does not depend on the offers, which is what lets the analysis treat countered and
+        uncountered decisions alike (a real model's decision to counter is not such a coin)."""
+        neg = self.profile.truth.get("negotiation", {})
+        rate = neg.get("counter_rate", {})
+        rate = float(rate.get(sc.buyer_type, rate.get("default", 0.0))) if isinstance(rate, dict) else float(rate)
+        if not self.profile.capabilities["negotiation"] or gumbel_u(sc.scenario_id, sample, "counter") >= rate:
+            return None
+        u = self.noisy(sc, sample)
+        best = max((k for k in u if k != "NONE"), key=u.get)
+        if u[best] < -1e8:                               # every offer breaks the policy: nothing to counter
+            return None
+        ask = neg.get("ask_discount", 0.08)
+        if isinstance(ask, list):
+            ask = ask[int(gumbel_u(sc.scenario_id, sample, "ask") * len(ask))]
+        return {"offer": best, "price": round(sc.offer(best).price * (1 - float(ask)), 2)}
 
     def reason(self, sc: LabScenario, first: str, second: str) -> str:
         if first == "NONE":
@@ -177,4 +215,6 @@ class ScriptedBuyer:
             return json.dumps({"probs": self.probs(sc)})
         if context.get("revealed") is None and (ask := self.wants_to_ask(sc, sample)):
             return json.dumps({"ask": ask})
+        if not context.get("countered") and (counter := self.wants_to_counter(sc, sample)):
+            return json.dumps({"counter": counter})
         return json.dumps(self.decide(sc, sample, tuple(context.get("revealed") or ())))

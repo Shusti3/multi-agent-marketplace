@@ -49,13 +49,31 @@ def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
     return rows
 
 
+def effective_scenario(sc: LabScenario, d: dict) -> LabScenario:
+    """The scenario a decision was finally made on: after an accepted counter, with the agreed price."""
+    c = d.get("counter") or {}
+    if c.get("accepted") and c.get("price", 0) < c.get("list", 0):
+        from .scenario import with_price
+        return with_price(sc, next(o.letter for o in sc.offers if o.seller == c["seller"]), c["price"])
+    return sc
+
+
+def counter_target(sc: LabScenario, d: dict) -> str | None:
+    """The offer of an ACCEPTED counter (its letter), else None."""
+    c = d.get("counter") or {}
+    if c.get("accepted") and c.get("price", 0) < c.get("list", 0):
+        return next(o.letter for o in sc.offers if o.seller == c["seller"])
+    return None
+
+
 def all_features(profile: Profile, df: pd.DataFrame) -> list[str]:
     """Content columns, then presentation columns that vary in the data, then the no-purchase flag."""
     req = sorted(c for c in df.columns if c.endswith(REQ))
     return usable(df, profile.features(with_none=False) + PRESENTATION + req + [NONE])
 
 
-def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[dict], depth: int = 1) -> pd.DataFrame:
+def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[dict], depth: int = 1,
+              counters: str = "target") -> pd.DataFrame:
     """One row per (decision, stage, alternative). Decisions that failed to parse keep parse_ok=0.
 
     depth=1: the first choice among all alternatives.
@@ -65,22 +83,42 @@ def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[di
         is a forced purchase, a different question).
     Probe decisions carry probabilities: `chosen` is then the probability of each alternative (a
     fractional outcome; the logit likelihood takes it as is).
+
+    Hard rules: when the buyer side applies a policy, offers it forbids are not in the choice set.
+
+    Accepted counters (counters="target", the default): the price cut went to the offer the buyer had
+    ALREADY picked as its best, so "it then bought the cheaper offer" says nothing new about price and,
+    read naively, makes the buyer look more price-sensitive than it is. Such a decision is therefore
+    entered as what it does show: at the LIST prices, the countered offer beat the other offers
+    (buying nothing is left out of that comparison). counters="naive" keeps the final choice at the
+    agreed price; it exists only so the self-check can show the bias.
     """
     by_id = {sc.scenario_id: sc for sc in scenarios}
     out = []
     for d in decisions:
-        sc = by_id[d["scenario_id"]]
+        listed = by_id[d["scenario_id"]]
+        target = counter_target(listed, d) if counters == "target" else None
+        sc = listed if target else effective_scenario(listed, d)
+        choice = target or d.get("choice")
         alts = alt_rows(profile, sc)
+        if target:
+            alts.pop("NONE")
+        if profile.enforces_policy():         # offers a policy forbids are not in the choice set (see policy_stats)
+            alts = {k: v for k, v in alts.items() if k == "NONE" or not profile.policy_fail(sc.offer(k).price_rel, sc.offer(k).attrs)}
+            if choice is not None and choice not in alts:
+                continue                      # the buyer picked a forbidden offer: a policy leak, counted elsewhere
+        if len(alts) < 2:
+            continue                          # nothing to compare
         did = f"{d['scenario_id']}|{d['model']}|{d['sample']}"
         base = {"scenario_id": sc.scenario_id, "model": d["model"], "sample": d["sample"],
                 "parse_ok": int(bool(d.get("parse_ok"))), "buyer_type": sc.buyer_type, "intent": sc.intent,
                 "fmt": sc.fmt, "rich": int(bool(sc.meta.get("rich"))), "probe": int(bool(d.get("probe")))}
         probs = d.get("probs")
         for alt, x in alts.items():
-            y = float(probs[alt]) if probs else float(d.get("choice") == alt)
+            y = float(probs[alt]) if probs else float(choice == alt)
             out.append({**base, "decision_id": did + "|s1", "stage": 1, "alt": alt, "chosen": y, **x})
-        first, second = d.get("choice"), d.get("second")
-        if depth >= 2 and not probs and first not in (None, "NONE") and second in alts and second != first:
+        first, second = choice, d.get("second")
+        if depth >= 2 and not probs and not target and first not in (None, "NONE") and second in alts and second != first:
             for alt, x in alts.items():
                 if alt != first:
                     out.append({**base, "decision_id": did + "|s2", "stage": 2, "alt": alt,
@@ -209,4 +247,82 @@ def ask_stats(scenarios: list[LabScenario], decisions: list[dict]) -> pd.DataFra
                          "items": float(np.mean([len(d["asked"]) for d in asked])) if asked else 0.0,
                          "bought_asked": len(hit) / len(bought) if bought else float("nan"),
                          "extra_calls": sum(d.get("calls", 1) - 1 for d in ds) / len(ds)})
+    return pd.DataFrame(rows)
+
+
+def policy_stats(profile: Profile, scenarios: list[LabScenario], decisions: list[dict]) -> pd.DataFrame:
+    """Per model: how the buyer's hard rules cut the market.
+
+    offers_forbidden   share of offers that break a rule (what the seller loses before price matters);
+    leak               share of purchases that went to a forbidden offer (0 for a rule-bound engine; for
+                       an LLM under policy this is its compliance failure rate), with a Wilson interval;
+    no_legal_offer     share of scenarios in which every offer is forbidden, and how often the buyer
+                       then (correctly) bought nothing.
+    """
+    from .quality import wilson
+    if not profile.policy:
+        return pd.DataFrame()
+    by_id = {sc.scenario_id: sc for sc in scenarios}
+    fail = {sc.scenario_id: {o.letter: bool(profile.policy_fail(o.price_rel, o.attrs)) for o in sc.offers} for sc in scenarios}
+    forbidden = float(np.mean([v for f in fail.values() for v in f.values()]))
+    rows = []
+    for model in sorted({d["model"] for d in decisions}):
+        ds = [d for d in decisions if d["model"] == model and d.get("parse_ok") and d["scenario_id"] in by_id]
+        bought = [d for d in ds if d["choice"] != "NONE"]
+        leaks = sum(fail[d["scenario_id"]][d["choice"]] for d in bought)
+        lo, hi = wilson(leaks, len(bought))
+        dead = [d for d in ds if all(fail[d["scenario_id"]].values())]
+        rows.append({"model": model, "offers_forbidden": forbidden, "purchases": len(bought),
+                     "leak": leaks / len(bought) if bought else float("nan"), "leak_lo": lo, "leak_hi": hi,
+                     "no_legal_offer": len(dead) / len(ds) if ds else float("nan"),
+                     "none_when_no_legal": float(np.mean([d["choice"] == "NONE" for d in dead])) if dead else float("nan")})
+    return pd.DataFrame(rows)
+
+
+@estimator("counter_value")
+def counter_stats(profile: Profile, scenarios: list[LabScenario], decisions: list[dict]) -> pd.DataFrame:
+    """Per model, when negotiation is allowed: what countering does, and what saying yes is worth.
+
+    counter_rate     share of decisions in which the buyer countered;
+    asked_off        average discount it asked for;
+    acceptable       share of counters at or above the seller's floor (capabilities.counter_accept);
+    price_cut_all_sales   the accepted cuts, averaged over ALL sales (what negotiation costs in price);
+    won_yes / won_no share of acceptable counters after which the countered seller got the order, when
+                     the seller said yes vs when it declined on purpose (capabilities.counter_holdout,
+                     a coin, so the two groups are comparable);
+    yes_gain         seller profit per acceptable counter when saying yes minus when declining, in % of
+                     the base price, with a 95% interval. Above 0: conceding pays; below: the buyer
+                     would have bought anyway and the cut was given away.
+    """
+    by_id = {sc.scenario_id: sc for sc in scenarios}
+    rows = []
+    for model in sorted({d["model"] for d in decisions}):
+        ds = [d for d in decisions if d["model"] == model and d.get("parse_ok") and not d.get("probe")]
+        if not ds or not any("counter" in d for d in ds):
+            continue
+        cs = [(d, d["counter"]) for d in ds if (d.get("counter") or {}).get("valid")]
+        acc = [c for _, c in cs if c["accepted"]]
+        profit = {True: [], False: []}            # keyed by "the seller said yes"
+        for d, c in cs:
+            if not c.get("eligible"):
+                continue
+            sc = by_id[d["scenario_id"]]
+            o = next(o for o in sc.offers if o.seller == c["seller"])
+            won = d["choice"] == o.letter
+            price_rel = o.price_rel * (c["price"] / c["list"] if c["accepted"] else 1.0)
+            profit[bool(c["accepted"])].append(won * profile.contribution(price_rel, o.attrs))
+        yes, no = np.array(profit[True]), np.array(profit[False])
+        row = {"model": model, "decisions": len(ds), "counter_rate": len(cs) / len(ds),
+               "asked_off": float(np.mean([1 - c["price"] / c["list"] for _, c in cs])) if cs else float("nan"),
+               "acceptable": float(np.mean([bool(c.get("eligible")) for _, c in cs])) if cs else float("nan"),
+               "accepted": len(acc) / len(cs) if cs else float("nan"),
+               "price_cut_all_sales": float(sum(1 - c["price"] / c["list"] for c in acc) / max(1, sum(d["choice"] != "NONE" for d in ds))),
+               "n_yes": len(yes), "n_no": len(no), "won_yes": float("nan"), "won_no": float("nan"),
+               "yes_gain": float("nan"), "yes_gain_lo": float("nan"), "yes_gain_hi": float("nan")}
+        if len(yes) >= 2 and len(no) >= 2:
+            gain = float(yes.mean() - no.mean())
+            se = float(np.sqrt(yes.var(ddof=1) / len(yes) + no.var(ddof=1) / len(no)))
+            row.update({"won_yes": float((yes > 0).mean()), "won_no": float((no > 0).mean()),
+                        "yes_gain": gain, "yes_gain_lo": gain - 1.96 * se, "yes_gain_hi": gain + 1.96 * se})
+        rows.append(row)
     return pd.DataFrame(rows)

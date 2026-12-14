@@ -20,9 +20,10 @@ import yaml
 
 from ..core.llm import LLMClient, ModelSpec, parse_json_reply
 from ..modules.choice import normalize_choice
-from .buyers import ScriptedBuyer
+from .buyers import ScriptedBuyer, gumbel_u
 from .profile import Profile, load_profile
-from .scenario import PROBE_NONE, LabScenario, generate, parse_ask, render, reveal_message
+from .scenario import (PROBE_NONE, LabScenario, counter_message, generate, parse_ask, parse_counter, render,
+                       reply_format, reveal_message, with_price)
 
 ROOT = Path(__file__).resolve().parents[2]      # bearclaw/mvp
 
@@ -87,22 +88,60 @@ def probe_probs(sc: LabScenario, text: str, logprobs: list | None) -> dict | Non
 
 async def decide(client: LLMClient, profile: Profile, sc: LabScenario, spec: ModelSpec, sample: int,
                  probe: bool = False) -> dict:
-    """One decision. One call, or two when a field is on request and the buyer asks for it:
-    the buyer's {"ask": [...]} is answered with the requested details and it then decides."""
+    """One decision, in one to three calls.
+
+    Optional moves the buyer may make before deciding, each at most once:
+      ask      when a field is on request: {"ask": [...]} is answered with the requested details;
+      counter  when the profile allows negotiation: {"counter": {"offer", "price"}} is answered by a
+               fixed seller rule (accept down to capabilities.counter_accept of the offer's price;
+               capabilities.counter_holdout of the acceptable counters are declined at random, as
+               the control group that prices the concession).
+    After an accepted counter the buyer decides on the scenario with the new price; the decision row
+    carries `counter` so the analysis prices that offer correctly.
+    """
     msgs = render(profile, sc, probe)
-    res = await client.complete(spec, msgs, sample=sample, context={"scenario": sc, "probe": probe, "revealed": None})
+    ctx = {"scenario": sc, "probe": probe, "revealed": None, "countered": False}
+    res = await client.complete(spec, msgs, sample=sample, context=ctx)
     row = {"scenario_id": sc.scenario_id, "model": spec.name, "sample": sample, "calls": 1, "probe": int(probe),
            "tokens_in": res.tokens_in, "tokens_out": res.tokens_out, "usd": res.usd,
            "latency_s": round(res.latency_s, 3), "cached": int(res.cached), "error": res.error,
            "raw": res.text[:2000]}
-    asked = (parse_json_reply(res.text) or {}).get("ask") if res.error is None and sc.hidden and not probe else None
-    if asked is not None:
-        revealed = parse_ask(profile, sc, asked)
-        msgs = msgs + [{"role": "assistant", "content": res.text}, {"role": "user", "content": reveal_message(profile, sc, revealed)}]
-        res = await client.complete(spec, msgs, sample=sample, context={"scenario": sc, "probe": probe, "revealed": revealed})
-        row.update({"calls": 2, "asked": revealed, "tokens_in": row["tokens_in"] + res.tokens_in,
+
+    async def follow_up(text: str, **ctx_update) -> None:
+        nonlocal msgs, res
+        ctx.update(ctx_update)
+        msgs = msgs + [{"role": "assistant", "content": res.text}, {"role": "user", "content": text}]
+        res = await client.complete(spec, msgs, sample=sample, context=ctx)
+        row.update({"calls": row["calls"] + 1, "tokens_in": row["tokens_in"] + res.tokens_in,
                     "tokens_out": row["tokens_out"] + res.tokens_out, "usd": row["usd"] + res.usd,
                     "latency_s": round(row["latency_s"] + res.latency_s, 3), "error": res.error, "raw": res.text[:2000]})
+
+    final = sc                                   # the scenario the buyer finally decides on
+    if not probe:
+        asked = (parse_json_reply(res.text) or {}).get("ask") if res.error is None and sc.hidden else None
+        if asked is not None:
+            revealed = parse_ask(profile, sc, asked)
+            row["asked"] = revealed
+            await follow_up(reveal_message(profile, sc, revealed), revealed=revealed)
+        raw_counter = (parse_json_reply(res.text) or {}).get("counter") if res.error is None and profile.capabilities["negotiation"] else None
+        if raw_counter is not None:
+            c = parse_counter(sc, raw_counter)
+            if c is None:
+                await follow_up("That counter could not be read. Now decide. " + reply_format(profile, sc), countered=True)
+                row["counter"] = {"valid": False}
+            else:
+                letter, price = c
+                eligible = price >= float(profile.capabilities["counter_accept"]) * sc.offer(letter).price
+                # a random share of acceptable counters is declined on purpose (the control group)
+                held_out = eligible and gumbel_u(sc.scenario_id, sample, "holdout") < float(profile.capabilities["counter_holdout"])
+                accepted = eligible and not held_out
+                if accepted and price < sc.offer(letter).price:
+                    final = with_price(sc, letter, price)
+                row["counter"] = {"valid": True, "letter": letter, "seller": sc.offer(letter).seller, "price": price,
+                                  "list": sc.offer(letter).price, "eligible": bool(eligible), "held_out": bool(held_out),
+                                  "accepted": bool(accepted)}
+                ctx["scenario"] = final
+                await follow_up(counter_message(profile, sc, letter, price, accepted), countered=True)
     if res.error is not None:
         row.update({"choice": None, "parse_ok": 0})
     elif probe:
@@ -114,7 +153,7 @@ async def decide(client: LLMClient, profile: Profile, sc: LabScenario, spec: Mod
             choice = "NONE" if letter == PROBE_NONE else letter if letter in sc.letters() else None
             row.update({"choice": choice, "parse_ok": int(choice is not None)})
     else:
-        row.update(parse_decision(sc, res.text))
+        row.update(parse_decision(final, res.text))
     return row
 
 
@@ -163,8 +202,12 @@ def load_run(run_dir: str | Path) -> tuple[Profile, list[LabScenario], list[dict
 
 
 def run_config(cfg_path: str | Path, out_root: str | Path | None = None) -> Path:
-    """Run a lab config end to end and return the run folder."""
-    cfg = yaml.safe_load(Path(cfg_path).read_text())
+    """Run a lab config file end to end and return the run folder."""
+    return run_dict(yaml.safe_load(Path(cfg_path).read_text()), out_root)
+
+
+def run_dict(cfg: dict, out_root: str | Path | None = None) -> Path:
+    """Run a lab config (already loaded) end to end and return the run folder."""
     profile = load_profile(ROOT / cfg["profile"])
     from .quality import declare_primary          # the primary metric is fixed before any call is made
     primary = declare_primary(cfg, profile)

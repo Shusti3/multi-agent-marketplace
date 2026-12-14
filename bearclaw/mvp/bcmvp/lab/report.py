@@ -65,6 +65,9 @@ def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
             v["fmt"] = estimate.compare_groups(ok1, feats, ok1["fmt"] == "fields", labels=("fields", "text"))
         out["models"][model] = v
     out["asks"] = estimate.ask_stats(scenarios, decisions)
+    out["policy"] = estimate.policy_stats(profile, scenarios, decisions)
+    out["policy_text"] = profile.policy_text() if profile.enforces_policy() else ""
+    out["counters"] = estimate.counter_stats(profile, scenarios, decisions)
     if manifest.get("samples", 1) >= 2:
         aa = quality.aa_agreement([d for d in decisions if not d.get("probe")])
         if len(aa):
@@ -174,6 +177,37 @@ def markdown(rep: dict) -> str:
                 lines.append(f"- `{m}`, machine-readable fields vs sentences ({f.attrs['n'][0]} vs {f.attrs['n'][1]} "
                              f"decisions): weights that differ = {flagged}.")
         lines.append("")
+    pol = rep.get("policy")
+    if pol is not None and len(pol):
+        lines += ["## Buyer policy (hard rules)", "",
+                  (f"The buyer was told: \"{rep['policy_text']}\"" if rep.get("policy_text") else
+                   "The profile has a policy, but this buyer engine is a free LLM that is not told about it.") +
+                  " Offers that break a rule are left out of the value tables above.", ""]
+        for _, r in pol.iterrows():
+            lines.append(f"- `{r['model']}`: {100 * r['offers_forbidden']:.0f}% of offers break a rule. "
+                         f"{100 * r['leak']:.1f}% of {int(r['purchases'])} purchases went to a forbidden offer "
+                         f"[{100 * r['leak_lo']:.1f}%, {100 * r['leak_hi']:.1f}%]. In {100 * r['no_legal_offer']:.0f}% of scenarios "
+                         f"no offer was allowed" + ("." if pd.isna(r["none_when_no_legal"]) else
+                         f", and the buyer then bought nothing in {100 * r['none_when_no_legal']:.0f}% of them."))
+        lines.append("")
+    cn = rep.get("counters")
+    if cn is not None and len(cn):
+        lines += ["## Negotiation (one counter allowed)", ""]
+        for _, r in cn.iterrows():
+            lines.append(f"- `{r['model']}`: countered in {100 * r['counter_rate']:.0f}% of {int(r['decisions'])} decisions, asking "
+                         f"{100 * r['asked_off']:.1f}% off on average; {100 * r['acceptable']:.0f}% of counters were at or above the "
+                         f"seller's floor and it accepted {100 * r['accepted']:.0f}%. Averaged over all sales, that is a price cut "
+                         f"of {100 * r['price_cut_all_sales']:.2f}%.")
+            if not pd.isna(r["yes_gain"]):
+                verdict = ("saying yes pays" if r["yes_gain_lo"] > 0 else "saying yes gives margin away" if r["yes_gain_hi"] < 0
+                           else "not detectable at this sample")
+                lines.append(f"  What saying yes is worth (acceptable counters, the seller declined a random part on purpose): "
+                             f"the countered seller got the order in {100 * r['won_yes']:.0f}% after a yes ({int(r['n_yes'])}) vs "
+                             f"{100 * r['won_no']:.0f}% after a no ({int(r['n_no'])}). Profit per counter: "
+                             f"{100 * r['yes_gain']:+.2f}% of the base price [{100 * r['yes_gain_lo']:+.2f}, {100 * r['yes_gain_hi']:+.2f}]: {verdict}.")
+        lines += ["", "Decisions with an accepted counter enter the value tables as \"the countered offer beat the other offers at "
+                  "list prices\" (the price cut went to an offer the buyer had already picked, so the final purchase says nothing "
+                  "new about price).", ""]
     ch = rep.get("challenge")
     if ch is not None and len(ch):
         lines += ["## Challenge box (twins in the same run)", "",

@@ -30,6 +30,7 @@ PRICE = "ln_price_rel"   # ln(price / base price): the price variable of every m
 #                          (same name as in analysis.clogit, so its price equivalents work as is;
 #                          profile files may write the shorter `ln_price`)
 NONE = "none"        # indicator of the "buy nothing" alternative
+OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, "==": lambda a, b: a == b}
 KINDS = ("flag", "cat", "num")
 ENGINES = ("llm", "llm_policy", "decision_model")
 
@@ -169,6 +170,27 @@ class Profile:
         noise = float(self.truth.get("noise", 1.0))
         return {k: v / noise for k, v in self.type_weights(type_name, intent).items()}
 
+    # ---- buyer policy (hard rules, mostly B2B) ---------------------------------------------
+    def enforces_policy(self) -> bool:
+        """Does the buyer side apply the policy? A free LLM (`llm`) is not told about it."""
+        return bool(self.policy) and self.capabilities["buyer_engine"] != "llm"
+
+    def policy_fail(self, price_rel: float, attrs: dict) -> list[str]:
+        """Names of the policy rules an offer breaks (empty = the offer may be bought)."""
+        out = []
+        for r in self.policy:
+            v = price_rel if r["attr"] == "price" else attrs[r["attr"]]
+            if r["attr"] != "price" and self.attr(r["attr"]).kind == "cat":
+                v, ref = self.attr(r["attr"]).levels.index(v), self.attr(r["attr"]).levels.index(r["value"])
+            else:
+                v, ref = float(v), float(r["value"])
+            if not OPS[r["op"]](v, ref):
+                out.append(r["name"])
+        return out
+
+    def policy_text(self) -> str:
+        return " ".join(r["text"] for r in self.policy)
+
     # ---- seller economics -----------------------------------------------------------------
     def contribution(self, price_rel: float, attrs: dict) -> float:
         """Seller contribution per order, in units of the base price, after every cost of the offer."""
@@ -226,6 +248,9 @@ def load_profile(path: str | Path) -> Profile:
     if abs(sum(float(i["share"]) for i in intents.values()) - 1.0) > 1e-6:
         raise ValueError("intents shares must sum to 1")
     caps = {"structured_share": 0.0, "buyer_engine": "llm", "channel_fee": 0.0, "negotiation": False,
+            "counter_accept": 0.95,      # with negotiation on: the seller accepts a counter down to this share of its price
+            "counter_holdout": 0.0,      # experiment switch: share of acceptable counters the seller declines at random,
+            #                              so the report can say what saying yes is worth (estimate.counter_stats)
             **(raw.get("capabilities") or {})}
     if caps["buyer_engine"] not in ENGINES:
         raise ValueError(f"capabilities.buyer_engine must be one of {ENGINES}")
@@ -245,6 +270,9 @@ def load_profile(path: str | Path) -> Profile:
             raise ValueError(f"presentation.on_request names an unknown attribute: {name}")
     if p.n_offers > len(p.sellers):
         raise ValueError("n_offers is larger than the number of sellers")
+    for r in p.policy:
+        if set(r) != {"name", "attr", "op", "value", "text"} or r["op"] not in OPS or (r["attr"] != "price" and r["attr"] not in names):
+            raise ValueError(f"policy rule {r.get('name')}: needs name, attr (an attribute or `price`), op {list(OPS)}, value, text")
     for q in p.questions:        # the key is p_yes, not yes: YAML reads a bare `yes` as the boolean true
         if not isinstance(q.get("p_yes"), dict) or "id" not in q or "text" not in q:
             raise ValueError(f"question {q.get('id')}: needs id, text and p_yes: {{buyer type: chance of a yes}}")

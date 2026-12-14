@@ -189,9 +189,46 @@ ON_REQUEST = "on_request"
 MAX_ASK = 2
 
 
+REPLY_COUNTER = ('You may counter ONE offer once before deciding: reply instead with '
+                 '{"counter": {"offer": "<offer letter>", "price": <USD per unit>}}. The seller will accept or decline, '
+                 "and then you decide.")
+
+
 def system_prompt(profile: Profile, sc: LabScenario, probe: bool = False) -> str:
+    """Role, then the buyer's hard rules (only when the buyer engine applies a policy), then the reply
+    format, then the optional moves this scenario allows (ask for a hidden detail, counter once)."""
+    policy = f"\nPurchasing policy you must follow: {profile.policy_text()}" if profile.enforces_policy() else ""
     ask = f"\n{REPLY_ASK}" if sc.hidden and not probe else ""
-    return f"{profile.role}\n{reply_format(profile, sc, probe)}{ask}"
+    counter = f"\n{REPLY_COUNTER}" if profile.capabilities["negotiation"] and not probe else ""
+    return f"{profile.role}{policy}\n{reply_format(profile, sc, probe)}{ask}{counter}"
+
+
+def parse_counter(sc: LabScenario, item: Any) -> tuple[str, float] | None:
+    """A valid {"offer": letter, "price": usd} counter, or None."""
+    if not isinstance(item, dict):
+        return None
+    letter = str(item.get("offer", "")).strip().upper().replace("OFFER", "").strip()
+    try:
+        price = float(str(item.get("price")).replace("$", "").replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+    return (letter, price) if letter in sc.letters() and price > 0 else None
+
+
+def counter_message(profile: Profile, sc: LabScenario, letter: str, price: float, accepted: bool) -> str:
+    o = sc.offer(letter)
+    verdict = (f"Offer {letter}: the seller ACCEPTS ${price:.2f} {profile.unit}. Its other terms are unchanged." if accepted
+               else f"Offer {letter}: the seller DECLINES. Its price stays ${o.price:.2f} {profile.unit}.")
+    return f"{verdict}\n\nNow decide. " + reply_format(profile, sc)
+
+
+def with_price(sc: LabScenario, letter: str, price: float) -> LabScenario:
+    """The scenario after an accepted counter: one offer's price replaced."""
+    import copy
+    out = copy.deepcopy(sc)
+    o = out.offer(letter)
+    o.price, o.price_rel = round(price, 2), round(price, 2) / sc.product["base_price"]
+    return out
 
 
 def reply_format(profile: Profile, sc: LabScenario, probe: bool = False) -> str:

@@ -403,6 +403,51 @@ def check_belief() -> dict:
             "ask_rate_unclear": float(murky_a["ask_rate"]), "ask_rate_clear": float(clear_a["ask_rate"])}
 
 
+@recovery("counter_value")
+def check_counters() -> dict:
+    """Negotiation, two known answers.
+
+    1 Bias: a buyer that counters its best offer and gets the cut looks far more price-sensitive
+      than it is if the final purchase is read at the agreed price. Entered as "the countered offer
+      beat the others at list prices", the planted price weight comes back.
+    2 What saying yes is worth: the holdout estimate (half of the acceptable counters declined at
+      random) must cover the brute-force answer (the same counters all accepted minus all declined).
+    """
+    p = load_profile(ROOT / "profiles" / "b2c_parcel_2030.yaml")
+    p.truth["negotiation"] = {"counter_rate": 0.9, "ask_discount": [0.02, 0.04]}
+    p.capabilities["counter_holdout"] = 0.0
+    sc = one_type(p, 2500, seed=11)
+    ds = simulate(p, sc)
+    true = p.true_coef("risk_averse", "hot")[PRICE]
+    got = {}
+    for mode in ("naive", "target"):
+        df = estimate.long_rows(p, sc, ds, counters=mode)
+        got[mode] = float(estimate.fit(df, estimate.all_features(p, df))["coef"][PRICE])
+    mixed = generate(p, 3000, seed=12, presentation=PLAIN)
+
+    def stats(holdout: float) -> pd.Series:
+        p.capabilities["counter_holdout"] = holdout
+        return estimate.counter_stats(p, mixed, simulate(p, mixed)).iloc[0]
+
+    def seller_profit(holdout: float) -> float:            # mean profit of the countered seller, every acceptable counter
+        p.capabilities["counter_holdout"] = holdout
+        by_id, out = {s.scenario_id: s for s in mixed}, []
+        for d in simulate(p, mixed):
+            c = d.get("counter") or {}
+            if c.get("eligible"):
+                o = next(o for o in by_id[d["scenario_id"]].offers if o.seller == c["seller"])
+                rel = o.price_rel * (c["price"] / c["list"] if c["accepted"] else 1.0)
+                out.append((d["choice"] == o.letter) * p.contribution(rel, o.attrs))
+        return float(np.mean(out))
+
+    est = stats(0.5)
+    truth = seller_profit(0.0) - seller_profit(1.0)
+    ok = (abs(got["naive"] / true - 1) > 0.25 and abs(got["target"] / true - 1) < 0.12
+          and est["yes_gain_lo"] - 0.002 <= truth <= est["yes_gain_hi"] + 0.002 and est["n_yes"] > 300 and est["n_no"] > 300)
+    return {"ok": bool(ok), "price_weight_true": float(true), "naive": got["naive"], "corrected": got["target"],
+            "yes_gain": float(est["yes_gain"]), "yes_gain_truth": truth}
+
+
 def run_all(verbose: bool = False) -> bool:
     ok = True
     for name in sorted(ESTIMATORS):

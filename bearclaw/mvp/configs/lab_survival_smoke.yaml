@@ -1,0 +1,17 @@
+# Lever survival across the four market profiles, no network (scripted buyers).
+# python -m bcmvp.lab survival configs/lab_survival_smoke.yaml
+run: lab_survival_smoke
+profiles:
+  - profiles/b2c_parcel_2026.yaml
+  - profiles/b2c_parcel_2030.yaml
+  - profiles/b2b_packaging_2026.yaml
+  - profiles/b2b_packaging_2030.yaml
+pairs:                                   # same market, switches moved: what changed?
+  - [b2c_parcel_2026, b2c_parcel_2030]
+  - [b2b_packaging_2026, b2b_packaging_2030]
+n_scenarios: 1500
+seed: 7
+samples: 2
+reason_share: 0.15
+models:
+  - {name: scripted, provider: scripted}

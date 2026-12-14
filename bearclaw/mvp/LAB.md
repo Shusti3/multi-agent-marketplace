@@ -28,6 +28,7 @@ Each step was added on top of the previous one, with its own tests and its own c
 | 5 | Online learner (Bayesian logit, Thompson sampling, forgetting, drift alarm), channel fee as a cost, message firewall | `lab/market.py`, `online.py`, `firewall.py`, `modules/costs.py` (`channel_fee`) | `tests/test_lab_online.py` |
 | 6 | Seller in four arms (LLM free, LLM with floor, learner, learner + LLM menu pick), adversarial buyers, share of possible profit | `lab/seller.py` | `tests/test_lab_seller.py` |
 | 7 | Belief box: read the buyer from the request (Bayes over buyer type x intent), offer for the believed mix, ask one clarifying question when it pays, highlight an unmentioned benefit | `lab/belief.py` | `tests/test_lab_belief.py` |
+| 8 | Market profiles: B2B and 2030 as profile files (hard buyer rules, buyer engines, one counter with a control group), lever survival table | `profiles/*.yaml`, `lab/profile.py` (policy), `buyers.py`, `run.py` (counter flow), `estimate.py`, `survival.py` | `tests/test_lab_profiles.py` |
 
 ## How to run
 
@@ -41,6 +42,7 @@ python -m bcmvp.lab ledger                                 # every run ever made
 python -m bcmvp.lab fees profiles/b2c_parcel_2026.yaml     # what a channel commission does to the seller
 python -m bcmvp.lab sellers configs/lab_sellers_smoke.yaml # the four seller arms, neutral and under pressure
 python -m bcmvp.lab belief profiles/b2c_parcel_2026.yaml --noise 0.4   # one-size offer vs reading the buyer vs asking
+python -m bcmvp.lab survival configs/lab_survival_smoke.yaml   # one experiment on all four market profiles, lined up
 ```
 
 A real-model run uses the same config with real entries under `models:` (same fields as the locked
@@ -445,6 +447,104 @@ buyer agents both must be measured: does an agent answer a seller's question, an
 The scripted answer is the stand-in. The ask flow of step 3 (buyer asks seller) exists for real
 models; the reverse turn (seller asks buyer) is not wired to a real model yet.
 
+## Step 8. Market profiles: B2B and 2030
+
+**Correction of the plan.** The plan called this item "a B2B world and a 2030 dial". That wording
+suggested a second engine or a mode switch, and nobody could say what it meant. The corrected
+definition:
+
+> **B2B and 2030 are not modes of the engine. They are profile files.** A market is one file with the
+> same four parts (offer fields, buyer rules, request, seller costs). "2030" is the same file with
+> the four future switches moved. The engine does not know which market it is running.
+
+The output is one table: **which lever survives in which market** (lever survival table).
+
+**The four profiles shipped** (`profiles/`):
+
+| File | Offer fields | Buyer rules | Switches |
+|---|---|---|---|
+| `b2c_parcel_2026` | returns, delivery days, price lock, volume tier, social proof | 4 consumer types, no hard rules | 30% fields, free LLM, no fee, no counter |
+| `b2c_parcel_2030` | same | same | 90% fields, free LLM, **15% channel fee**, **one counter** |
+| `b2b_packaging_2026` | payment terms (net days), lead time, quantity break, quote validity, approved-vendor status | 4 business types + **policy**: net 30 or longer, lead time 14 days or less | 30% fields, **LLM under policy**, counter |
+| `b2b_packaging_2030` | same | same | 100% fields, **small decision model**, 5% network fee, counter |
+
+The 2030 files are what-ifs, not forecasts: each switch is one assumption that can be moved alone.
+
+**What each part does in the code.**
+
+| Piece | Meaning | Where |
+|---|---|---|
+| Hard rules (`policy`) | rules the buying company's agent must follow whatever the price. An offer that breaks one is not "less attractive", it is out | `Profile.policy_fail`, `enforces_policy`; shown to the buyer in the system prompt (`scenario.system_prompt`) |
+| Buyer engine `llm` | a free LLM agent. It is NOT told the policy | `capabilities.buyer_engine` |
+| Buyer engine `llm_policy` | an LLM that is given the policy text. Its compliance is measured (`leak`) | same |
+| Buyer engine `decision_model` | a small rule-bound model: applies the policy, reads structured fields only, never asks for a detail | same; scripted stand-in in `buyers.py` (`truth.engine`) |
+| Net payment days as a cost | 60 days of credit costs the seller working capital (net days / 365 x annual rate x price) | attribute `cost_term: net_days`, `modules/costs.py` |
+| One counter | the buyer may counter one offer once: `{"counter": {"offer", "price"}}`. A fixed seller rule answers (accept down to `counter_accept` of its price), then the buyer decides | `run.decide`, `scenario.parse_counter`, `counter_message` |
+| Control group for counters | `counter_holdout`: this share of the acceptable counters is declined on purpose, by a coin | `run.decide` |
+
+**Three numbers this step adds to a run's report.**
+
+1. **Policy cut and leak** (`estimate.policy_stats`): share of offers the rules forbid (what a seller
+   loses before price matters), and `leak`: share of purchases that went to a forbidden offer. For a
+   real LLM under policy the leak is its compliance failure rate; for the seller it means "terms
+   that break the buyer's policy cannot be bought back with price".
+2. **What saying yes is worth** (`estimate.counter_stats`, `yes_gain`): the countered seller's profit
+   per acceptable counter when it says yes minus when it declines, in % of the base price, with a
+   95% interval. Because the decline is a coin, the two groups are comparable. Above 0: conceding
+   wins orders that pay for the cut. Below 0: the buyer would have bought anyway and the cut was
+   given away.
+3. **Lever survival** (`python -m bcmvp.lab survival <config>`, `lab/survival.py`): one experiment on
+   several profiles. Per lever and profile: its price equivalent, or `dead` when the 95% interval
+   covers 0. For a 2026/2030 pair: the shift of each lever and whether it is larger than the noise
+   floor of the two runs.
+
+**Smoke run** (`configs/lab_survival_smoke.yaml`, scripted buyers, 4 profiles x 1,500 scenarios x 2;
+written to `runs/lab/lab_survival_smoke/survival.md`). The planted tastes read back, to show the
+table, not a finding:
+
+| lever | B2C 2026 | B2C 2030 | B2B 2026 | B2B 2030 |
+|---|---|---|---|---|
+| free returns | +6.1% | +5.1% | | |
+| 7-day price lock | +4.0% | +3.6% | | |
+| payment terms (per 30 days) | | | +2.9% | +3.5% |
+| approved vendor | | | +7.0% | +6.5% |
+| listed first | +1.7% | +1.2% | +1.4% | +2.2% |
+| pre-selected (the default) | +3.6% | +1.8% | +3.5% | **+14.7%** |
+| field hidden (penalty) | dead | dead | dead | dead |
+
+| fact | B2C 2026 | B2C 2030 | B2B 2026 | B2B 2030 |
+|---|---|---|---|---|
+| same prompt twice disagrees | 28% | 29% | 12% | 5% |
+| offers the buyer's policy forbids | | | 57% | 55% |
+| buyer countered | | 41% | 47% | 49% |
+| purchases of a forbidden offer | | | 0.0% [0, 0.2] | 0.0% [0, 0.2] |
+| profit per acceptable counter when saying yes | | -2.5% [-3.3, -1.7] | -3.2% [-4.2, -2.1] | -2.3% [-3.2, -1.4] |
+
+How to read it: the only shift larger than the noise floor is the default in B2B 2030 (+11 points),
+because the scripted decision model was told to lean on the default; every content lever stays put
+because the planted tastes are the same. With real models this is the table that answers "does this
+lever still work when the buyer is a rule-bound model and offers are fields". In the scripted world
+saying yes to a counter loses money, because scripted buyers counter by a coin and buy anyway; with
+real buyers that is exactly the open question the control group answers.
+
+**Checks against a known answer.**
+- `counter_value` (in `selfcheck`): (1) the bias below is reproduced and removed: planted price
+  weight -20.0, naive reading -29.2, corrected -21.2; (2) the holdout estimate of what saying yes is
+  worth (-1.7% of base price) covers the brute-force answer (-1.8%: the same counters all accepted
+  minus all declined).
+- `tests/test_lab_profiles.py`: a 2030 file differs from its 2026 file only in the switches; a
+  malformed rule stops the load; rule-bound scripted buyers never buy a forbidden offer and a buyer
+  that is not told the policy does (leak above 20%); the counter flow in all its branches (accept,
+  decline, control group, unreadable, not offered); the decision model is more repeatable, never
+  asks and ignores seller notes.
+
+**Not known yet.** Every B2B number is an assumption (no real seller's quote history yet). The
+decision-model engine is a scripted stand-in: for a real run it needs a real small model or a real
+procurement rule set. A real LLM's decision to counter is not a coin, so its countered and
+uncountered decisions may differ in ways the offers do not explain; the report states which decisions
+were countered so this can be checked. Only one counter and a fixed seller rule: multi-round
+negotiation stays in the locked experiment's `modules/negotiate.py` and is not part of the lab.
+
 ## Self-corrections during the build
 
 Things that were wrong or weak in the first version of a step and were fixed while building.
@@ -492,3 +592,20 @@ Things that were wrong or weak in the first version of a step and were fixed whi
 9. **Hint noise was not the share it claimed (step 7).** `hint_noise: 0.8` made 64% of requests
    unclear, not 80% (the second draw applied only to requests that survived the first). Fixed so the
    share is exact; a test pins both halves.
+10. **The first negotiation run could not accept anything (step 8).** Scripted buyers always asked
+    6% off and the seller's rule accepted down to 5%: 0% of counters were accepted, so the feature
+    ran and measured nothing. Buyers now ask a spread (3 to 12% off), so counters fall on both sides
+    of the floor.
+11. **An accepted counter made buyers look 46% more price-sensitive than they are (step 8).** The
+    price cut goes to the offer the buyer had already picked as its best, so "it bought the cheaper
+    offer" is not evidence about price. Reading the final purchase at the agreed price gave a price
+    weight of -29.2 where -20.0 was planted. Such a decision now enters the value table as what it
+    does show (at list prices, the countered offer beat the other offers): -21.2. A known-answer
+    check keeps both numbers.
+12. **"How often the seller accepted" is not a business number (step 8).** The first report printed
+    the acceptance rate and the average cut. Neither says whether accepting pays. Added a control
+    group (a coin declines part of the acceptable counters) and the report now states the profit
+    difference with an interval.
+13. **A field the buyer's policy needs must not be "on request" (step 8).** A rule-bound buyer that
+    cannot see payment terms cannot apply "net 30 or longer". The B2B profiles keep policy fields
+    always visible and a test pins it.

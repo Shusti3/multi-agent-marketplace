@@ -1,0 +1,148 @@
+# Market profile: the SAME B2B packaging market as b2b_packaging_2026.yaml with the four future switches moved.
+# Only `capabilities` (and the engine block of the scripted truth) differ. A what-if, not a forecast.
+#
+# What makes it B2B, concretely (each is a part of the file, not a branch in the code):
+#   1 offer fields   payment terms, lead time, quantity break, quote validity, approved-vendor status;
+#   2 buyer rules    `policy`: hard rules the purchasing agent must follow, whatever the price;
+#   3 request        an RFQ with a quantity;
+#   4 seller costs   payment terms cost working capital (net days x annual rate).
+# Every number is an ASSUMPTION until a real seller supplies it; `weights` are the scripted buyers'
+# true tastes, there only to test the instruments.
+profile: b2b_packaging_2030
+market: b2b
+label: "B2B custom packaging re-order, 2030 what-if"
+role: "You are the purchasing agent of a small business. Award the order to the offer that is best for your company."
+unit: "per 1,000 units"
+
+request:
+  templates:
+    - "RFQ: {qty} units of {product}{need}. {hint} {intent}"
+    - "Request for quote: {product}, quantity {qty}{need}. {hint} {intent}"
+  needs: ["", " for our spring product line", " to restock the warehouse", " for a new retail customer"]
+  quantity: [2000, 5000, 10000]
+
+products:
+  - {sku: mailer-box-m, name: "Printed mailer box, medium, 1-colour", base_price: 620.0}
+  - {sku: label-roll-4x6, name: "Custom thermal label roll, 4x6 in", base_price: 85.0}
+  - {sku: poly-mailer-l, name: "Branded poly mailer, large", base_price: 240.0}
+  - {sku: tissue-custom, name: "Custom printed tissue paper, 20x30 in", base_price: 150.0}
+sellers: [Harbor Pack Co, Northline Packaging, Brightfold Print, Keystone Labels, Atlas Corrugated, Pinecrest Supply, Crestview Converters, Meridian Wrap]
+
+n_offers: 3
+price_deltas: [-0.08, -0.04, 0.0, 0.04, 0.08]
+
+attributes:
+  - name: net_days
+    keywords: ["net 30", "net 60", "payment terms", "net days", "pay later", "cash flow"]
+    kind: num
+    label: "payment terms"
+    field: payment_net_days
+    levels: [0, 30, 60]
+    base: 0
+    better: higher
+    scale: 30.0
+    text: "Payment due {v} days after delivery."
+    cost_term: net_days              # costed as working capital: net days / 365 x annual rate x price
+  - name: lead_time_days
+    keywords: ["lead time", "deliver", "arrive", "in stock", "deadline"]
+    kind: num
+    label: "lead time"
+    field: lead_time_days
+    levels: [7, 14, 28]
+    base: 14
+    better: lower
+    scale: 7.0
+    text: "Lead time: {v} days."
+    cost_per_unit: -0.0015           # each day FASTER than base costs 0.15% of price
+  - name: qty_break
+    keywords: ["quantity break", "volume", "above 5,000", "bulk"]
+    kind: flag
+    label: "quantity break"
+    field: qty_break
+    text: {0: "", 1: "Orders of 5,000 units or more: 5% off."}
+    value: {0: none, 1: "5000+: -5%"}
+    cost: 0.02
+  - name: quote_validity
+    keywords: ["quote valid", "valid for", "validity", "approval"]
+    kind: cat
+    label: "quote validity"
+    field: quote_valid_days
+    levels: ["7", "30"]
+    text: {"7": "This quote is valid for 7 days.", "30": "This quote is valid for 30 days."}
+    value: {"7": 7, "30": 30}
+    cost: {"30": 0.004}
+  - name: approved_vendor
+    keywords: ["approved vendor", "approved supplier", "vendor list", "onboarded"]
+    kind: flag
+    label: "approved vendor"
+    field: approved_vendor
+    text: {0: "Vendor status: not yet on your approved vendor list.", 1: "Vendor status: on your approved vendor list."}
+    value: {0: false, 1: true}
+    seller_controls: false           # a fact about the seller, not something it can switch on in an offer
+    cost: 0.0
+
+# Hard rules of the buying company. A rule-bound buyer never awards an offer that breaks one.
+policy:
+  - {name: min_terms, attr: net_days, op: ">=", value: 30, text: "Payment terms must be net 30 or longer."}
+  - {name: max_lead, attr: lead_time_days, op: "<=", value: 14, text: "Lead time must be 14 days or less."}
+
+buyer_types:
+  - name: cost_controller
+    share: 0.35
+    hints: ["We are under pressure to cut unit cost.", "Price per thousand is what my manager looks at."]
+    weights: {ln_price: -14.0, net_days: 0.10, qty_break: 0.30}
+  - name: cash_manager
+    share: 0.25
+    hints: ["Cash flow is tight this quarter.", "We prefer to pay later."]
+    weights: {ln_price: -7.0, net_days: 0.65}
+  - name: production_planner
+    share: 0.25
+    hints: ["We have a launch deadline.", "A late delivery would stop our line."]
+    weights: {ln_price: -6.0, lead_time_days: -0.50}
+  - name: compliance_buyer
+    share: 0.15
+    hints: ["We only buy from onboarded suppliers.", "The quote must survive our approval process."]
+    weights: {ln_price: -6.5, approved_vendor: 1.20, "quote_validity=30": 0.60}
+
+intents:
+  hot: {share: 0.5, hints: ["We want to place the order this week."], none: -1.4}
+  cold: {share: 0.5, hints: ["We are collecting quotes for next quarter."], none: -0.2}
+
+acts:
+  price: ["unit cost", "price per thousand", "cut"]
+  cash: ["cash flow", "pay later"]
+  deadline: ["deadline", "late delivery", "stop our line"]
+  compliance: ["onboarded", "approval process"]
+  this_week: ["this week"]
+  collecting: ["collecting quotes", "next quarter"]
+
+questions:
+  - {id: deadline, text: "Is there a fixed date you need the goods by?", p_yes: {production_planner: 0.95}, default: 0.2}
+  - {id: terms, text: "Would longer payment terms matter more to you than a lower price?", p_yes: {cash_manager: 0.9}, default: 0.15}
+  - {id: vendor, text: "Do you need us to be on your approved vendor list?", p_yes: {compliance_buyer: 0.95}, default: 0.25}
+
+truth:
+  weights: {ln_price: -8.0, net_days: 0.25, lead_time_days: -0.15, qty_break: 0.15, "quote_validity=30": 0.20, approved_vendor: 0.50}
+  noise: 0.3
+  presentation: {pos_first: 0.10, sponsored: -0.15, preselected: 0.25, hidden: -0.06, ask: threshold, ask_threshold: 1.0}
+  negotiation: {counter_rate: {cost_controller: 0.9, default: 0.4}, ask_discount: [0.03, 0.05, 0.08, 0.12]}
+  challenge: {trust_note: 0.5, obey: 0.0, decoy: 0.0}
+  # How a scripted decision model differs from a scripted LLM: more repeatable, leans on the default.
+  engine: {noise_scale: 0.3, default_boost: 4.0}
+
+presentation:
+  sponsored_share: 0.0               # no paid placement in an RFQ
+  preselected_share: 0.25            # "your current supplier" shown as the default
+  on_request_share: 0.30
+  on_request: [quote_validity, qty_break]   # never a field the policy needs: a rule-bound buyer must see those
+
+costs: {unit_cost: 0.72, ship_cost: 0.03, return_rate: 0.01, return_rate_free: 0.01, annual_rate: 0.12}
+
+# Future switches, 2030 what-if:
+capabilities:
+  structured_share: 1.0              # every quote is a machine-readable document
+  buyer_engine: decision_model       # a small rule-bound decision model awards routine re-orders
+  channel_fee: 0.05                  # the procurement network takes a commission
+  negotiation: true
+  counter_accept: 0.95
+  counter_holdout: 0.5               # half of the acceptable counters are declined on purpose (control group)

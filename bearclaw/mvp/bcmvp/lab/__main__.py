@@ -65,6 +65,12 @@ def cmd_belief(a: argparse.Namespace) -> None:
               f"{100 * r['lift']:+5.1f} [{100 * r['lift_lo']:+.1f}, {100 * r['lift_hi']:+.1f}]")
 
 
+def cmd_survival(a: argparse.Namespace) -> None:
+    from . import survival
+    root, _ = survival.run(a.config, reps=a.reps)
+    print((root / "survival.md").read_text())
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -91,6 +97,10 @@ def main() -> None:
     r.add_argument("--episodes", type=int, default=500)
     r.add_argument("--ask-drop", type=float, default=0.03, help="chance that a clarifying question loses the buyer")
     r.set_defaults(fn=cmd_belief)
+    r = sub.add_parser("survival", help="run one experiment on several market profiles and line the levers up")
+    r.add_argument("config")
+    r.add_argument("--reps", type=int, default=100)
+    r.set_defaults(fn=cmd_survival)
     a = p.parse_args()
     a.fn(a)
 
