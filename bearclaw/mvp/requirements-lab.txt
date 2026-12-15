@@ -1,0 +1,17 @@
+# Direct third-party dependencies of the bcmvp package and its tests.
+# Found by listing every import in bcmvp/ and tests/ and removing the standard library, plus one
+# package that is never imported by name: tabulate, which pandas loads inside DataFrame.to_markdown()
+# (a fresh-clone run of the test suite failed without it; see docs/VM-HANDOFF.md, "Known gaps").
+# Each is pinned to the version installed on the development machine on 2026-12-15 (Python 3.13.18).
+# Install the full pinned set from requirements-lab.lock, not from this file:
+#   python -m pip install -r requirements-lab.lock
+# This file is the input the lock file is built from (see docs/VM-HANDOFF.md, "Install").
+
+numpy==2.5.3      # bcmvp/lab, bcmvp/analysis, bcmvp/modules, bcmvp/analyze.py, tests
+pandas==3.0.5     # bcmvp/lab, bcmvp/analysis, bcmvp/modules, bcmvp/analyze.py, bcmvp/telemetry.py, tests
+scipy==1.18.1     # bcmvp/lab/estimate.py, bcmvp/lab/quality.py, bcmvp/analysis, bcmvp/modules/pool_*.py
+PyYAML==6.0.3     # every config and profile loader (import name: yaml)
+httpx==0.29.0     # bcmvp/core/llm.py and bcmvp/batch.py: all real model calls; tests/test_client.py
+tabulate==0.10.0  # not imported by name: pandas needs it for DataFrame.to_markdown(), used by
+                  # bcmvp/telemetry.py, bcmvp/analyze.py, bcmvp/modules/pool_mechanisms.py; tests/test_e2e.py fails without it
+pytest==9.1.1     # the test suite only
