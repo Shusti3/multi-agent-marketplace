@@ -16,8 +16,14 @@
 #
 # Where it writes: only inside this folder. The tests and the checks write to the system temporary
 # folder (pytest's tmp_path and Python's tempfile), so this script points both at
-# runs/.verify-tmp/ (runs/ is git-ignored). That folder is removed after a pass and kept after a
-# failure, with the two logs in it. Some tests run a lab config through the normal runner, which
+# runs/.verify-tmp/<process id>/ (runs/ is git-ignored). That folder is removed after a pass and kept
+# after a failure, with the two logs in it (kept folders older than a week are cleared at the start).
+#
+# Two runs at once in one checkout: each has its own folder, so one can no longer delete the other's
+# logs (that printed a false VERIFY FAIL with empty counts on 2026-12-15). Where `flock` exists, the
+# second run also waits for the first to finish, so two runs never compete for the machine.
+#
+# Some tests run a lab config through the normal runner, which
 # keeps its call cache in cache/lab/cache.sqlite (git-ignored, scripted answers only, a few MB).
 # Python also writes its usual __pycache__ folders (git-ignored).
 #
@@ -70,7 +76,16 @@ if ! "$PY" -c 'import numpy, pandas, scipy, yaml, httpx, pytest' 2>/dev/null; th
 fi
 
 # ---- keep every write inside this folder ----------------------------------------------------------
-TMP="$HERE/runs/.verify-tmp"
+mkdir -p "$HERE/runs/.verify-tmp" || { echo "VERIFY FAIL: cannot write to $HERE/runs"; exit 2; }
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$HERE/runs/.verify.lock"
+    if ! flock -n 9; then
+        echo "verify: another verify.sh is running in this checkout; waiting for it to finish"
+        flock 9
+    fi
+fi
+find "$HERE/runs/.verify-tmp" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + 2>/dev/null
+TMP="$HERE/runs/.verify-tmp/$$"
 rm -rf "$TMP"
 mkdir -p "$TMP/tmp" || { echo "VERIFY FAIL: cannot write to $HERE/runs"; exit 2; }
 export TMPDIR="$TMP/tmp"
@@ -100,6 +115,7 @@ SECS=$(( $(date +%s) - START ))
 DETAIL="python $PYV; tests: $T_PASS passed, $T_FAIL failed, $T_ERR errors; known-answer checks: $C_OK ok, $C_FAIL failed; ${SECS}s"
 if [ "$TEST_RC" -eq 0 ] && [ "$CHECK_RC" -eq 0 ] && [ "$T_PASS" -gt 0 ] && [ "$C_OK" -gt 0 ] && [ "$C_FAIL" -eq 0 ]; then
     rm -rf "$TMP"
+    rmdir "$HERE/runs/.verify-tmp" 2>/dev/null     # only when no other run's folder is left in it
     echo "VERIFY PASS: $DETAIL"
     exit 0
 fi
