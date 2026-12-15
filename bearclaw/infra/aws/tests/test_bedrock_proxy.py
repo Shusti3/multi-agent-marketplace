@@ -582,3 +582,53 @@ def test_lab_llm_client_works_through_the_gate_unchanged(env, monkeypatch):
     assert b.error is None and b.text == "Offer A" and (b.tokens_in, b.tokens_out) == (13, 2)
     assert h.fake.seen[0]["body"]["max_completion_tokens"] == 600
     assert h.fake.seen[1]["path"] == f"/model/{CLAUDE}/invoke"
+
+
+def test_every_lab_vm_config_model_passes_the_real_allowlist(env, monkeypatch):
+    """Each model entry of the lab's configs/vm_*.yaml, built by the lab's own loader and sent by the
+    real lab client, passes the gate with the allowlist we ship (models.allow.yaml), and the fields
+    the lab relies on reach the provider unchanged (Claude: output_config.effort, no thinking;
+    GPT: max_completion_tokens and reasoning_effort)."""
+    mvp = Path(__file__).resolve().parents[3] / "mvp"
+    cfgs = sorted((mvp / "configs").glob("vm_*.yaml")) if (mvp / "configs").exists() else []
+    if not cfgs:
+        pytest.skip("lab VM configs not in this checkout")
+    import yaml
+    sys.path.insert(0, str(mvp))
+    from bcmvp.core.llm import LLMClient
+    from bcmvp.lab.run import model_specs
+    allow = yaml.safe_load((HERE / "models.allow.yaml").read_text())
+    for m in allow["models"]:
+        m["rpm"], m["concurrency"] = 6000, 8                  # no pacing waits in a unit test
+    entries = {}
+    for c in cfgs:
+        for m in (yaml.safe_load(c.read_text()).get("models") or []):
+            entries.setdefault(m["name"], m)
+    assert entries, "no model entries in configs/vm_*.yaml"
+
+    async def go():
+        async with Harness(env, allow=allow, GEMINI_API_KEY="gem-test-key") as h:
+            monkeypatch.setenv("BEDROCK_OPENAI_BASE_URL", f"{h.url}/openai/v1")
+            monkeypatch.setenv("BEDROCK_ANTHROPIC_BASE_URL", f"{h.url}/anthropic")
+            monkeypatch.setenv("GEMINI_OPENAI_BASE_URL", f"{h.url}/gemini")
+            monkeypatch.setenv("BEDROCK_PROXY_KEY", "dummy")
+            monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+            arm(env)
+            client = LLMClient(env / "cache", max_retries=1)
+            msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "pick"}]
+            out = {}
+            for spec in model_specs(list(entries.values())):
+                out[spec.name] = await client.complete(spec, msgs)
+            await client.aclose()
+            return h, out
+    h, out = run(go())
+    bad = {k: r.error for k, r in out.items() if r.error is not None}
+    assert not bad, f"gate refused lab VM models: {bad}; log: {h.log()}"
+    bodies = {}
+    for s in h.fake.seen:
+        b = s["body"]
+        bodies[b.get("model") or s["path"]] = b
+    claude = [b for p, b in bodies.items() if "anthropic" in p]
+    assert claude and all(b.get("output_config") == {"effort": "low"} and "thinking" not in b for b in claude)
+    gpt = bodies["us.openai.gpt-6-sol"]
+    assert gpt["max_completion_tokens"] == 3000 and gpt["reasoning_effort"] == "low"
