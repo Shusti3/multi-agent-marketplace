@@ -1,7 +1,7 @@
 """Lab runner: profile + config -> scenarios -> decisions on disk.
 
 Run folder (runs/lab/<run>/): manifest.json (what was asked, by which code and profile),
-scenarios.jsonl, decisions.jsonl (one line per call: the parsed reply plus tokens, cost, errors).
+scenarios.jsonl, decisions.jsonl (one line per decision: the parsed reply plus calls, tokens, cost, errors).
 Calls go through core.llm.LLMClient, so they are cached, metered, rate-limited and retried exactly
 like the locked experiment's calls.
 

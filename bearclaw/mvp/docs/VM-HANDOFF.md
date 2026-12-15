@@ -1,13 +1,22 @@
-# Moving the lab to a fresh VM (draft)
+# Moving the lab to a VM and running real models
 
-Status: draft, written on 2026-12-15 against commit `9f8d9cd` of branch `bearclaw/mvp`. Every
-`file:line` reference below is for that commit. Files under `bcmvp/lab/` were being edited while this
-was written, so their line numbers will move; `bcmvp/core/llm.py` is pinned by
-`tests/test_lab_boundary.py` and does not move.
+Status: checked on 2026-12-15 against the lab code of waves 1 to 3 (`git log -1 -- docs/VM-HANDOFF.md`
+names the commit of this version). References into `bcmvp/core/llm.py` are `file:line`; that file is
+pinned by `tests/test_lab_boundary.py` and does not move. References into `bcmvp/lab/` name the
+function, because those files are still edited.
+
+**What was and was not tested.** Everything on this page that is marked as run was run with scripted
+buyers and sellers (code with planted tastes, no language model) and cost nothing. No real model was
+called from this repository. The real-model configs (`configs/vm_*.yaml`) were checked offline only:
+against the rules of the runner's model gate (`tests/test_lab_vm_configs.py`) and by sending their
+requests to a local stand-in server. Every cost number below is an estimate until step 0 of section 7
+has been run.
 
 This page is for a person who has a new, small Linux machine with nothing on it except Python and
 git, and who has never seen the machine the lab was built on. It uses four files that sit next to
-it: `requirements-lab.txt`, `requirements-lab.lock`, `.env.example` and `verify.sh`.
+it: `requirements-lab.txt`, `requirements-lab.lock`, `.env.example` and `verify.sh`. Sections 1 to 5
+hold for any machine. Sections 6 to 8 are about real models on the AWS runner
+(`bearclaw/infra/aws/` on the infrastructure branch; its `README.md` is the manual of the runner).
 
 ## 1. Requirements
 
@@ -17,20 +26,20 @@ it: `requirements-lab.txt`, `requirements-lab.lock`, `.env.example` and `verify.
   passes with Python 3.12.3, which is the `python3` that Ubuntu 24.04 ships. Older versions are
   refused by `verify.sh`. Newer versions get a warning and are not verified.
 - **git.** Needed to clone. At run time the lab also asks git for the commit id and writes it into
-  each run's `manifest.json`; without git the manifest says `unknown` (`bcmvp/lab/run.py:34-39`).
-- **Disk.** Measured on a fresh clone: the clone is 49 MB (22 MB of that is git history of this one
-  branch), the virtual environment is 237 MB, the check leaves a 6 MB cache, and running every
-  smoke config once wrote 56 MB under `runs/` and 21 MB under `cache/`. Real runs add a few
-  kilobytes per model call. 2 GB of free disk is a comfortable start.
+  each run's `manifest.json`; without git the manifest says `unknown` (`run.git_commit`).
+- **Disk.** Measured on a fresh clone of commit `9f8d9cd`: the clone is 49 MB (22 MB of that is git
+  history of this one branch), the virtual environment is 237 MB, the check leaves a 6 MB cache, and
+  running every smoke config once wrote 56 MB under `runs/` and 21 MB under `cache/`. Real runs add
+  a few kilobytes per model call. 2 GB of free disk is a comfortable start.
 - **Memory and CPU.** The largest process during the full check peaked at 369 MB of memory and used
-  one CPU core (186 CPU seconds in 189 seconds of wall time). 1 GB of RAM is enough for the check;
-  2 GB leaves room. Memory use of a large real run was not measured.
-- **No GPU.** The lab never runs a model on the machine. Every model call is an HTTPS request to a
-  provider's API, made with `httpx` (`bcmvp/core/llm.py:310-327`). The lab's own work is statistics
-  on the CPU with numpy, scipy and pandas. No package in the lock file can use a GPU.
+  one CPU core. 1 GB of RAM is enough for the check; 2 GB leaves room. Memory use of a large real
+  run was not measured.
+- **No GPU.** The lab never runs a model on the machine. Every model call is an HTTPS request, made
+  with `httpx` (`bcmvp/core/llm.py:310-327`). The lab's own work is statistics on the CPU with
+  numpy, scipy and pandas. No package in the lock file can use a GPU.
 - **Network.** Outbound HTTPS to GitHub (clone), to pypi.org (install) and, for real runs only, to
-  the model endpoints. The check itself needs no network: it was run in a network namespace that
-  had only the loopback interface.
+  the model endpoint. The check itself needs no network: it was run in a network namespace that had
+  only the loopback interface.
 
 ## 2. Install
 
@@ -39,9 +48,7 @@ it: `requirements-lab.txt`, `requirements-lab.lock`, `.env.example` and `verify.
 sudo apt-get update && sudo apt-get install -y git python3 python3-venv
 
 git clone --branch bearclaw/mvp --single-branch https://github.com/shusti3/multi-agent-marketplace.git
-cd multi-agent-marketplace
-git checkout bearclaw/mvp          # already checked out by the clone above; harmless to repeat
-cd bearclaw/mvp
+cd multi-agent-marketplace/bearclaw/mvp
 
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-lab.lock
@@ -59,8 +66,11 @@ Notes.
   package, not to `bcmvp`.
 - The `apt-get` line was not run on a bare VM. The rest of the block was run as written, with the
   clone taken from a local copy of the repository instead of GitHub.
-- If the GitHub repository is private, the VM needs a read-only credential for it (a deploy key or
-  a fine-grained token). Whether it is private was not checked.
+- **On the AWS runner none of this is typed by hand.** Its `bootstrap.sh` clones the lab, installs
+  the same lock file and runs the same `verify.sh` (`bc-verify`). The runner clones from the private
+  mirror of this code that its README names. A mirror can fall behind: before a paid run compare the
+  commit the runner shows (`bc-status`, or `git -C /opt/bearclaw/lab rev-parse HEAD`) with the head
+  of `bearclaw/mvp`.
 
 ## 3. Verify
 
@@ -71,51 +81,44 @@ One command, from any directory:
 ```
 
 It checks the Python version and the packages, runs the whole test suite, runs the known-answer
-checks (`python -m bcmvp.lab selfcheck`), and prints one summary line. A pass looks like this, and
-the exit code is 0:
+checks (`python -m bcmvp.lab selfcheck`), and prints one summary line. A pass ends with this line,
+and the exit code is 0:
 
 ```
-verify: python 3.13.18 (/path/to/bearclaw/mvp/.venv/bin/python)
-verify: running the test suite (about 2 to 4 minutes on a small machine)
-...
-249 passed, 16 warnings in 137.87s (0:02:17)
-verify: running the known-answer checks (about 1 to 2 minutes)
-ok   aa_flip_rate: flip_rate=0.291, expected=0.287
-... (24 lines that start with "ok")
-VERIFY PASS: python 3.13.18; tests: 249 passed, 0 failed, 0 errors; known-answer checks: 24 ok, 0 failed; 205s
+VERIFY PASS: python 3.13.18; tests: 367 passed, 0 failed, 0 errors; known-answer checks: 30 ok, 0 failed; <seconds>s
 ```
 
-That is the real output of the last run on a fresh clone of commit `9f8d9cd`. The two counts (249
-tests, 24 known-answer checks) belong to that commit and grow when tests are added. Any failure
-gives a line that starts with `VERIFY FAIL` and a non-zero exit code (1 for a failed test or check,
-2 when Python or the packages are wrong). The 16 warnings are not failures: all of them are the same
-numerical warning (`bcmvp/analysis/clogit.py:59`, a standard error that cannot be computed for a fit
-that is degenerate on purpose).
+The two counts (367 tests, 30 known-answer checks) belong to the commit of this page and grow when
+tests are added. On a small machine the run takes about five to seven minutes. Any failure gives a
+line that starts with `VERIFY FAIL` and a non-zero exit code (1 for a failed test or check, 2 when
+Python or the packages are wrong). The warnings pytest prints are not failures: they are the same
+numerical warning each time (`bcmvp/analysis/clogit.py:59`, a standard error that cannot be computed
+for a fit that is degenerate on purpose).
 
 What the check needs and touches.
 
 - It needs no network, no API key and no environment variable. It was run with an empty environment
   (`env -i`, only `PATH` and `HOME`) and with no network except loopback. One test starts its own
   small server on 127.0.0.1.
-- It writes only inside `bearclaw/mvp`. This was checked by giving the run an empty private `/tmp`,
-  `/var/tmp` and home folder: all three were still empty afterwards. By default the tests and the
-  known-answer checks write to the system temporary folder (pytest's `tmp_path`, and
-  `tempfile.TemporaryDirectory` in `bcmvp/lab/recovery.py`, `bcmvp/lab/arena.py:1036` and
-  `tests/test_lab_seller.py:70`), so `verify.sh` points them at `runs/.verify-tmp/`, which it
-  deletes after a pass and keeps after a failure. Some tests run a lab config through the normal
-  runner, which keeps its call cache in `cache/lab/cache.sqlite` (about 6 MB after the check,
-  scripted answers only). Python writes its `__pycache__` folders. All of these are git-ignored.
+- It writes only inside `bearclaw/mvp`. By default the tests and the known-answer checks write to
+  the system temporary folder, so `verify.sh` points them at `runs/.verify-tmp/`, which it deletes
+  after a pass and keeps after a failure. Some tests run a lab config through the normal runner,
+  which keeps its call cache in `cache/lab/cache.sqlite` (a few MB, scripted answers only). Python
+  writes its `__pycache__` folders. All of these are git-ignored.
 - It runs the same tests as `python -m pytest -q tests`. The only differences are options that make
-  the run independent of the machine; they are explained at the top of `verify.sh` and in section 8,
-  gap 4.
+  the run independent of the machine; they are explained at the top of `verify.sh` and in section 9,
+  gap 3.
 
 ## 4. Secrets
 
-- **How a key reaches the process.** Only through environment variables. A config names the
-  variable (`base_url_env`, `api_key_env`); the client reads its value from the process environment
-  at the moment of each call (`bcmvp/core/llm.py:330-331` and `353-354`). The code does not load a
-  `.env` file by itself: there is no dotenv call anywhere in `bcmvp/`. So the shell that starts the
-  run must export the variables:
+- **On the AWS runner the lab holds no key at all.** The runner's `bc-env` sets the variables that
+  the `configs/vm_*.yaml` files name (`BEDROCK_OPENAI_BASE_URL`, `BEDROCK_ANTHROPIC_BASE_URL`,
+  `GEMINI_OPENAI_BASE_URL`, `BEDROCK_PROXY_KEY`, `GEMINI_API_KEY`) to the address of the model gate
+  on 127.0.0.1 and to dummy keys. The gate signs the calls itself. Do not make a `.env` file there.
+- **On any other machine a key reaches the process only through environment variables.** A config
+  names the variable (`base_url_env`, `api_key_env`); the client reads its value from the process
+  environment at the moment of each call (`bcmvp/core/llm.py:330-331` and `353-354`). The code does
+  not load a `.env` file by itself. So the shell that starts the run must export the variables:
 
   ```bash
   cp .env.example .env && chmod 600 .env     # fill in only the variables your config names
@@ -123,133 +126,140 @@ What the check needs and touches.
   ```
 
   `.env.example` lists every variable name the code or any config can read, with what uses it. The
-  file `.env` is git-ignored by the rule `.env` in the repository's root `.gitignore` (line 154).
-  Delete the lines you do not use: an empty line exports an empty value, which is not the same as
-  unset (see the comments in `.env.example`).
+  file `.env` is git-ignored. Delete the lines you do not use: an empty line exports an empty value,
+  which is not the same as unset.
 - **Keys never go into git or into chat.** Not into a config, not into a commit message, not into a
   message to a person or to an assistant. A config must hold the NAME of a variable only. This
   matters twice over, because the runner copies the whole config into `runs/lab/<run>/manifest.json`
-  (`bcmvp/lab/run.py:313-317`). Do not put a secret into a base URL either (for example as a query
-  parameter): on an HTTP error the URL is part of the error text, which is written to `calls.jsonl`
-  and `decisions.jsonl` (`bcmvp/core/llm.py:297`).
-- **Put the keys in the `.env` file, not on the command line.** A key typed after `export` stays in
-  the shell history.
-- **Every key should have a spend cap on the provider's side.** The lab has no budget stop of its
-  own (section 6). The provider's cap is the only thing that stops a run that spends too much while
-  nobody is watching. Use a key made for this VM only, so it can be revoked without touching
-  anything else.
+  (`run.run_dict`). Do not put a secret into a base URL either: on an HTTP error the URL is part of
+  the error text, which is written to `calls.jsonl` and `decisions.jsonl` (`bcmvp/core/llm.py:297`).
+- **Every real key needs a spend cap on the provider's side.** The lab's own budget (section 6)
+  covers one command; a provider cap covers everything else. On the AWS runner the gate's caps play
+  this part.
 - **Always set both variables of a pair.** If the base URL variable is not set, the call goes to
   the public OpenAI or Anthropic endpoint with whatever key the config names
-  (`bcmvp/core/llm.py:330` and `353`). See section 8, gap 8.
+  (`bcmvp/core/llm.py:330` and `353`). See section 9, gap 6.
 
 ## 5. Where things are written
 
 All paths are inside `bearclaw/mvp`. The root folder is found from the location of the code
-(`bcmvp/lab/run.py:31`), not from the home directory or the current directory.
+(`run.ROOT`), not from the home directory or the current directory.
 
 | Path | What | In git? | Back up? |
 |---|---|---|---|
-| `runs/lab/<run>/` | One folder per run: `manifest.json`, `scenarios.jsonl`, `decisions.jsonl`, `calls.jsonl`, `report.md`, and for some commands `interpret.md`, `anchor/`, `sellers.csv`, `sellers.md`, `arena.csv`, `arena.md`, `survival.md`, `equilibrium.md` | Ignored (`bearclaw/mvp/runs/`, root `.gitignore` line 235) | Yes. This is the data of a run. |
-| `cache/lab/cache.sqlite` (plus `-wal` and `-shm` files) | Every successful model answer, keyed by model and prompt (`bcmvp/core/llm.py:99-161`). A rerun of the same call reads it and pays nothing. | Ignored (`bearclaw/mvp/cache/`, line 236) | Yes. Losing it means paying again for any rerun. |
-| `cache/canary/<start time>/` | A fresh cache for each canary run, never reused (`bcmvp/lab/canary.py:109`) | Ignored | No |
-| `ledger/runs.jsonl` | One line per run. Real-model runs are appended automatically (`bcmvp/lab/__main__.py:21`), scripted runs only with `--ledger`. | NOT ignored, and meant to be committed (`bcmvp/lab/ledger.py:1-17`). The file does not exist yet; only `ledger/README.md` is tracked. | Yes. Commit it from the VM or copy it back. |
-| `ledger/canary.jsonl` | One line per real-model canary run (`bcmvp/lab/__main__.py:110`, `bcmvp/lab/canary.py:46`) | Same as above | Yes |
-| `.env` | The keys | Ignored | Not with the data. Keep it in the secrets store. |
+| `runs/lab/<run>/` | One folder per run: `manifest.json`, `scenarios.jsonl`, `decisions.jsonl`, `calls.jsonl`, `report.md`, and for some commands `interpret.md`, `anchor/`, `sellers.csv`, `sellers.md`, `arena.csv`, `arena.md`, `survival.md`, `equilibrium.md` | Ignored | Yes. This is the data of a run. |
+| `cache/lab/cache.sqlite` (plus `-wal` and `-shm` files) | Every successful model answer, keyed by model and prompt (`bcmvp/core/llm.py:99-161`). A rerun of the same call reads it and pays nothing. A config can name another folder with `cache_dir`. | Ignored | Yes. Losing it means paying again for any rerun. |
+| `cache/canary/<start time>/` | A fresh cache for each canary run, never reused (`canary.run`) | Ignored | No |
+| `ledger/runs.jsonl` | One line per run. Real-model runs are appended automatically, scripted runs only with `--ledger`. | NOT ignored, and meant to be committed (`ledger.py`). | Yes. Commit it from the VM or copy it back. |
+| `ledger/canary.jsonl` | One line per real-model canary run | Same as above | Yes |
+| `.env` | The keys, on a machine that is not the AWS runner | Ignored | Not with the data. Keep it in the secrets store. |
 | `.venv/`, `__pycache__/`, `runs/.verify-tmp/` | Environment, bytecode, temporary files of `verify.sh` | Ignored | No |
-| system temporary folder | Temporary caches of `selfcheck`, of scripted `arena` runs and of the tests when they are not started through `verify.sh` | Outside the repository | No, deleted automatically |
 
-Three things to know.
+Four things to know.
 
-- **A run folder is reused.** The folder name is the `run:` field of the config
-  (`bcmvp/lab/run.py:310-312`). Running the same config again rewrites `manifest.json`,
-  `scenarios.jsonl` and `decisions.jsonl` in place and appends to `calls.jsonl`. Change `run:` or
-  copy the folder away before a second run you want to keep apart.
+- **`decisions.jsonl` grows during the run.** The rows of every finished batch of 200 decisions are
+  appended at once (`run.run_decisions`), so a run that is killed or stopped keeps what it finished.
+- **A run folder is reused.** The folder name is the `run:` field of the config. Running the same
+  config again rewrites `manifest.json`, `scenarios.jsonl` and `decisions.jsonl` and appends to
+  `calls.jsonl`. This is what makes a rerun after a stop cheap: answers already paid for come from
+  the cache. Change `run:` or copy the folder away before a second run you want to keep apart.
 - **The ledger is the only record that leaves the VM through git**, and only if somebody commits
-  it. If the VM is deleted before that, the ledger lines are gone.
-- **Any `*.json` file in this repository is ignored by git** (root `.gitignore` line 227, an
-  upstream rule), unless `bearclaw/mvp/.gitignore` names it. Today that file un-ignores
-  `canary/MANIFEST.json`, `tests/test_lab_boundary_manifest.json` and `attacks/*.json`.
+  it. On the AWS runner the run folders, the cache and the ledger are also synced to the runner's
+  S3 bucket (`bc-sync`, and automatically when a job ends).
+- **Any `*.json` file in this repository is ignored by git** (an upstream rule in the root
+  `.gitignore`), unless `bearclaw/mvp/.gitignore` names it. Today that file un-ignores
+  `canary/MANIFEST.json`, `tests/test_lab_boundary_manifest.json` and `attacks/*.json`. A new JSON
+  data file anywhere else works on the machine where it was made and is missing after a clone.
 
 ## 6. Cost and budget
 
-### What exists today to limit or see spending
+### 6.1 Three walls, from the inside out
 
-All of this was read from the code, nothing was changed.
+1. **The lab's run budget.** A config for `python -m bcmvp.lab run` may carry
+   `budget: {max_usd, max_calls}`. The calls then go through `run.BudgetGuard`. The limits are
+   checked before each call. Once `max_calls` calls were made or `max_usd` was spent, no further
+   call goes out; the decisions that could not run get the error `budget: ...`, the manifest says
+   `stopped: "budget"`, and the command exits with code **3** without building a report. Calls
+   served from the cache are free and are not counted. The call limit holds exactly. The money limit
+   can be passed by the calls that were already in flight when it was reached, because a call's price
+   is known only when it returns (at most `concurrency` calls per model).
+2. **The gate's arm for one job.** `sudo bc-run --max-usd X <job> <command>` unlocks paid calls for
+   this job up to X USD and locks them when the job ends. The gate reserves the worst case of every
+   call before it leaves the VM (its input size and its whole output cap at the allowlist price) and
+   refuses a call that would cross X. Without `--max-usd` every paid call is refused.
+3. **The gate's daily and total caps.** `daily_usd: 25` and `total_usd: 75` in the runner's
+   `models.allow.yaml`, across all jobs, kept across restarts. AWS budget alarms sit behind them.
 
-1. **A cost meter per model.** `Meter` counts calls, cache hits, errors, tokens and USD
-   (`bcmvp/core/llm.py:70-96`). The cost of a call is
+Set the lab's `max_usd` below the arm, so that the lab stops itself first and cleanly. A call the
+gate refuses comes back as HTTP 403. The lab does not retry a 403 (`bcmvp/core/llm.py:300`): the
+decision becomes an error row and the run goes on to the next call, which is refused as well. A run
+that hit the gate's wall therefore ends quickly, with exit code 0 and many error rows whose text
+contains `gate_refused`. Nothing was lost: arm again and start the same command; paid answers come
+from the cache and the refused calls are tried again.
+
+### 6.2 What else limits or shows spending
+
+1. **Fail fast before the first call** (`run.check_models`, in the `run` command). A model that is
+   not scripted and has no price stops the run, because the budget could not see its cost
+   (`allow_unpriced: true` in a config is only for a model that really is free, such as a local
+   server; no `vm_` config may carry it). A model whose key variable is not set stops the run and
+   names the variable.
+2. **A dry run.** `python -m bcmvp.lab run <config> --dry` makes no call. It prints the number of
+   scenarios with their twins, the most calls the config can make (every decision at its cap) and an
+   estimate of the input tokens of the opening prompts (characters / 4).
+3. **A cap on the calls of one decision.** Without a turn budget a decision takes at most 3 calls
+   (4 when a seller asks a question). A profile with `capabilities.max_turns` (2 to 8) takes at most
+   that many, and the buyer is told when no move is left (`run.decide`).
+4. **A cost meter per model** (`bcmvp/core/llm.py:70-96`). The cost of a call is
    `tokens_in / 1e6 * price_in + tokens_out / 1e6 * price_out` (`llm.py:290`), with the token counts
-   taken from the provider's reply (`llm.py:342-343` and `367-368`) and the prices taken from the
-   config (`price_in`, `price_out`, USD per 1M tokens, `llm.py:46-47`).
-2. **A call cache.** A successful answer is stored on disk and never paid for twice
-   (`llm.py:256-260`, written at `llm.py:264-267`, flushed within one second). Failed calls are not
-   cached, so a rerun tries them again. The lab's cache is `cache/lab` (`bcmvp/lab/run.py:321`,
-   `bcmvp/lab/seller.py:447`, `bcmvp/lab/arena.py:1037`). A canary run always starts with an empty
-   cache and therefore always pays in full (`bcmvp/lab/canary.py:109`).
-3. **A rate limit and a concurrency limit per model.** `rpm` spaces the request starts
-   (`llm.py:50`, `208-219`); `concurrency` (default 16) caps the calls in flight (`llm.py:48`,
-   `221-224`, `261`). Both come from the model entry in the config. They slow spending; they do not
-   stop it.
-4. **Retries with limits.** At most 5 tries per call (`llm.py:182`, `275`), a 120 second timeout
-   (`llm.py:183`), waits that double up to 60 seconds and respect `Retry-After` (`llm.py:302-307`).
-   Status 400, 401, 403 and 404 are not retried (`llm.py:300`); an empty reply is not retried
-   (`llm.py:293-295`). These two numbers cannot be set from a lab config: the runner builds the
-   client with the defaults (`bcmvp/lab/run.py:321-322`).
-5. **A cap on output tokens per call.** `max_tokens`, default 600 (`llm.py:45`, sent at
-   `llm.py:333-334` and `357`).
-6. **A per-call log.** Every call appends one line to `runs/lab/<run>/calls.jsonl` with tokens,
-   USD, tries and errors (`llm.py:241-249`, `bcmvp/lab/run.py:322`).
-   `python -m bcmvp.telemetry runs/lab/<run>` prints the totals. The log is buffered in 64 KiB
-   blocks (`llm.py:192`), so during a run it lags a little.
-7. **Totals after the run.** `manifest.json` gets the meters and a `usd` field
-   (`bcmvp/lab/run.py:327` and `331-333`). They are not the same number: `meters` counts only calls
-   that were really made (`llm.py:83-86`), while `usd` adds up the cost stored on every decision
-   row, and a cache hit keeps the cost it had when it was first paid (`llm.py:258`). On a rerun
-   `usd` therefore shows the full price again although nothing was spent.
-8. **A hard stop on the number of calls, in one command only.** `python -m bcmvp.lab arena` reads
-   `max_calls` from its config and does not start a round that would go over it
-   (`bcmvp/lab/arena.py:583`, `608-610`, `1021`, `1045`). It counts calls, cached or not. It does not
-   count money, and no other command has it.
-9. **The size of the run is set in the config.** Calls = models x scenarios x samples, plus
-   follow-up calls (`bcmvp/lab/run.py:190-191`). `n_scenarios` and `samples` are the only knobs.
+   from the provider's reply and the prices from the config.
+5. **A call cache.** A successful answer is stored on disk and never paid for twice
+   (`llm.py:256-267`). Failed calls are not cached, so a rerun tries them again. A canary run always
+   starts with an empty cache and therefore always pays in full.
+6. **A rate limit and a concurrency limit per model** (`rpm`, `concurrency` in the model entry).
+   They slow spending; they do not stop it. The `vm_` configs set `rpm: 20` and `concurrency: 4`,
+   the same numbers the gate paces with, so one model makes at most 1,200 calls an hour.
+7. **Retries with limits.** At most 5 tries per call, a 120 second timeout, waits that double up to
+   60 seconds and respect `Retry-After` (`llm.py:182-183`, `275`, `302-307`). Status 400, 401, 403
+   and 404 are not retried; an empty reply is not retried (`llm.py:293-295`, `300`).
+8. **A cap on output tokens per call** (`max_tokens` in the model entry). For a model that reasons
+   before it answers, the reasoning counts inside this cap.
+9. **A per-call log.** Every call appends one line to `runs/lab/<run>/calls.jsonl` with tokens,
+   USD, tries and errors. `python -m bcmvp.telemetry runs/lab/<run>` prints, per model, the calls,
+   the error rate, the tokens and `usd_per_1k_calls`.
+10. **A hard stop on calls in `arena`.** `max_calls` in an arena config; it counts calls, not money.
 
-### What does not exist
+### 6.3 What still does not exist
 
-1. **No budget.** There is no maximum spend, maximum USD or maximum token option in
-   `bcmvp/core/llm.py` or in `bcmvp/lab/run.py`. A search of both files and of
-   `bcmvp/lab/__main__.py` for `budget`, `max_usd`, `max_spend`, `max_cost` and `spend` finds
-   nothing. The meter is never compared with a limit; it is only summed up (`llm.py:88-96`) and
-   written down when the run is over (`bcmvp/lab/run.py:327`).
-2. **No stop on errors.** A run in which every call fails still runs to the end and exits with
-   code 0. Tested: with the key variable not set, one call took 5 tries and 16 seconds and the run
-   ended "successfully" with `errors: 1`.
-3. **No estimate or confirmation before a real run**, and no `--limit` option in the lab's command
-   line (`bcmvp/lab/__main__.py:137-143`). The older command `python -m bcmvp.run` has `--limit`
-   (`bcmvp/run.py:108`); the lab does not.
-4. **No partial result and no resume.** All calls are queued at the start (`bcmvp/lab/run.py:190-191`),
-   run in blocks of 2,000 (`run.py:193-194`), and `decisions.jsonl` is written once, at the very end
-   (`run.py:195-197`). A run that is killed leaves no `decisions.jsonl`. What survives is the cache,
-   so starting the same config again reads every paid answer for free and only pays for the rest.
-5. **The meter can read too low.** A call that ends in an error is recorded with 0 tokens and 0 USD
-   (`llm.py:308`), also when the provider did the work and billed it: a timeout after 120 seconds,
-   or a reply with no text because all tokens went into reasoning (`llm.py:293-295`, `371-373`).
-   Tries that failed before a success are not counted either (`llm.py:289-291`).
-6. **Prices default to zero.** A model entry without `price_in` and `price_out` reports 0 USD
-   whatever it costs (`llm.py:46-47`). `configs/lab_small_model.yaml` ships with both at 0.0.
+1. **The run budget covers the `run` command only.** `canary run` and `sellers` have no budget
+   block and no fail-fast check; `arena` has only `max_calls`. For these the gate's arm is the only
+   money stop. `survival` runs one `run` per profile through the same function, so the fail-fast
+   check works and a `budget` block in its config is applied to each profile's run separately, not
+   to the sum; a run the budget stopped is then reported like a finished one (no exit code 3), so
+   read `stopped` in each run folder's `manifest.json`.
+2. **No resume other than the cache.** A stopped run is continued by starting the same command
+   again. There is no checkpoint file.
+3. **The lab's meter can read too low.** A call that ends in an error is recorded with 0 tokens and
+   0 USD (`llm.py:308`), also when the provider did the work and billed it: a timeout, or a reply
+   with no text because all tokens went into reasoning. Tries that failed before a success are not
+   counted either. The gate charges the worst case in exactly these cases, so the gate's ledger
+   (`bc-status`) is the number to trust when the two differ.
+4. **Two identical calls that are in flight at the same moment are both paid**
+   (`llm.py:256`, `265`): the cache is read before the call and written after it. This happens when
+   a config asks the same prompt more than once at the same time, which is what `samples: 2` does.
+   It is by design there (the second sample must be a fresh answer), but it also means that a rerun
+   started while the first run is still alive pays twice. Never run the same config twice at once.
+5. **`manifest.json` has two cost numbers that differ on a rerun.** `meters` counts only calls that
+   were really made. `usd` adds up the cost stored on every decision row, and a cache hit keeps the
+   cost it had when it was first paid. After a rerun `usd` shows the full price again although
+   nothing was spent.
 
-So today the only ways to stop a run that spends too much are: stop the process by hand, a spend
-cap on the provider's side, or revoking the key. Until a budget stop exists, start small (a config
-with 50 scenarios), read the real token counts in `calls.jsonl`, and only then start the full run.
+### 6.4 Tokens per decision (an estimate)
 
-### Tokens per decision (an estimate)
-
-Method. Real prompts were rendered with the lab's own functions (`bcmvp.lab.profile.load_profile`,
-`bcmvp.lab.scenario.generate` with seed 7, `reason_share` 0.15 and `rich_share` 0.8, and `render`),
-1,500 scenarios for each of the six profiles in `profiles/` at commit `9f8d9cd`. **Tokens are
-estimated as characters divided by 4. This is an estimate, not a tokenizer count.** Only the text of
-the messages is counted, not the few tokens a provider adds per message. Text made of field names
-and numbers often needs more tokens than this rule gives. Treat the numbers as the right size, not
-as exact, and check them against `tokens_in` in `calls.jsonl` after a 50-scenario run.
+Method. Real prompts were rendered with the lab's own functions, 1,500 scenarios per profile, seed 7,
+`reason_share` 0.15, `rich_share` 0.8. **Tokens are estimated as characters divided by 4. This is an
+estimate, not a tokenizer count.** Text made of field names and numbers often needs more tokens than
+this rule gives. Treat the numbers as the right size, not as exact.
 
 Input tokens of the first call of a decision: mean (smallest to largest).
 
@@ -262,194 +272,305 @@ Input tokens of the first call of a decision: mean (smallest to largest).
 | `b2b_packaging_2026` | 421 (316 to 518) | 359 (278 to 441) | 290 (227 to 358) |
 | `b2b_packaging_2030` | none (this profile shows fields only) | 361 (278 to 446) | 249 (231 to 277) |
 
-Which format a scenario gets is drawn by the profile (`structured_share`: 0.3 in the 2026 profiles,
-0.9 and 1.0 in the 2030 profiles). The probe column is over each profile's own mix of the two
-formats; a probe prompt is shorter because its system message asks for one character and offers no
-extra moves.
+For the profiles added in waves 2 and 3 the mean over each profile's own mix of formats, from the
+dry runs of the `vm_` configs: `b2c_parcel_2026_manip` 365, `b2b_packaging_2026_frames` 401,
+`b2c_parcel_2026_dialogue` 375, `b2b_packaging_2026_dialogue` 505.
 
-A decision can take up to three calls (`bcmvp/lab/run.py:113`): the buyer may first ask for a
-hidden detail, or counter one offer. Each follow-up call sends the whole conversation again. A
-follow-up call had 457 to 530 input tokens on average, 784 at most.
+A follow-up call sends the whole conversation again, so it is about one and a half times as long as
+the first call (457 to 530 input tokens on average in the 2026 profiles).
 
-Typical output tokens, from the replies of the scripted stand-in buyer, which are compact JSON in
-exactly the format the prompt asks for:
+Calls per decision, measured on the scripted stand-in buyer (300 scenarios per config). A real model
+can ask and counter more or less often; the cap is in the last column.
 
-| Reply format | Example | Output tokens |
+| Config family | Calls per decision, stand-in | Cap |
 |---|---|---|
-| Choice only | `{"choice": "C"}` | 4 |
-| Rich (first choice, second choice, switch price) | `{"choice": "B", "second": "NONE", "switch_price": 242.08}` | 13 to 14 |
-| Rich with a one-sentence reason (15% of decisions) | the same plus `"reason": "..."` | 26 to 27 (23 to 30) |
-| Probe | one character | 1 |
-| Extra move: ask, or counter | `{"ask": ["C.qty_break"]}`, `{"counter": {"offer": "B", "price": 218.88}}` | 10 to 11 |
+| standard, `b2c_parcel_2026` | 1.27 | 3 |
+| manipulations, `b2c_parcel_2026_manip` | 1.20 | 3 |
+| policy frames, `b2b_packaging_2026_frames` | 1.53 | 3 |
+| seller questions, `b2c_parcel_2026_dialogue` | 1.46 | 4 |
+| negotiation over terms, `b2b_packaging_2026_dialogue` | 1.54 | 5 |
 
-A real model can write more than this (spaces, a code fence, a longer reason). A model that reasons
-before it answers is billed for its reasoning tokens as output tokens, and that can be many times
-the numbers above. The stand-in cannot show this. The hard ceiling per call is `max_tokens`
-(default 600, 400 and 8 in `configs/lab_small_model.yaml`).
+Output tokens of the stand-in, which answers in exactly the compact JSON the prompt asks for: 4 for
+a choice only, 13 to 14 for a rich reply, 26 to 27 with a one-sentence reason, 10 to 11 for an extra
+move, 1 in probe mode. A real model can write more. A model that reasons before it answers is billed
+for its reasoning as output, and that can be many times these numbers. The stand-in cannot show this.
 
-### Calls x tokens for a standard run of 5,000 decisions
+### 6.5 How the cost estimates of section 7 were made
 
-A decision is one row of `decisions.jsonl`: one scenario, one model, one sample (for example 2,500
-scenarios x 2 samples x 1 model). "Standard" means the settings every lab config uses: normal reply
-mode, `rich_share` 0.8, `reason_share` 0.15. The follow-up calls are counted at the rate at which
-the scripted stand-in buyer asks and counters; a real model can ask more or less often. The upper
-limit is 3 calls per decision, which is 15,000 calls.
+For one model in one config:
 
-| Profile | Calls per decision | Calls | Input tokens | Output tokens | Price per 1M tokens: fill in from the provider's price page on the day of the run |
-|---|---|---|---|---|---|
-| `b2c_parcel_2026` | 1.26 | 6,280 | 2.11 million | 0.08 million | input: ____ output: ____ |
-| `b2c_parcel_2026_dose` | 1.25 | 6,263 | 2.17 million | 0.08 million | input: ____ output: ____ |
-| `b2c_parcel_2026_language` | 1.25 | 6,227 | 2.42 million | 0.08 million | input: ____ output: ____ |
-| `b2c_parcel_2030` | 1.65 | 8,237 | 3.11 million | 0.10 million | input: ____ output: ____ |
-| `b2b_packaging_2026` | 1.56 | 7,810 | 3.50 million | 0.10 million | input: ____ output: ____ |
-| `b2b_packaging_2030` | 1.48 | 7,387 | 2.92 million | 0.09 million | input: ____ output: ____ |
-| any profile, probe mode | 1.00 | 5,000 | 1.08 to 1.47 million | 0.005 million | input: ____ output: ____ |
-
-Cost of a row = input tokens / 1,000,000 x input price + output tokens / 1,000,000 x output price.
-For a model that reasons, replace the output column with the real `tokens_out` of a small pilot. The
-worst case for output is calls x `max_tokens`.
-
-No price is written here on purpose. Prices change; take them from the provider's price page on the
-day of the run and write the same numbers into `price_in` and `price_out` of the config, so that the
-lab's own meter is right.
-
-## 7. Run commands
-
-Run all of them from `bearclaw/mvp` with the virtual environment active and `PYTHONPATH=.`:
-
-```bash
-cd /path/to/multi-agent-marketplace/bearclaw/mvp && . .venv/bin/activate && export PYTHONPATH=.
+```
+calls        = decisions x calls per decision (stand-in, table above)
+input tokens = opening tokens of all decisions x (1 + (calls per decision - 1) x 1.5)
+cost         = input tokens / 1e6 x price_in  +  calls x output tokens per call / 1e6 x price_out
 ```
 
-These are the commands that exist at commit `9f8d9cd` (`bcmvp/lab/__main__.py:134-195`). Every one
-marked "ran" was run on the fresh clone with the lock file's environment and ended with exit code 0.
+Two inputs of this formula are not measured:
 
-Subcommands of `python -m bcmvp.lab`:
+- **Prices.** The `vm_` configs carry the prices of the gate's allowlist, and that file says they are
+  deliberate upper bounds, not quotes (for the two Claude models the first-party list price times
+  1.5). The true bill should be lower. The lab's and the gate's stops both count at these prices.
+- **Output tokens per call.** Assumed: 300 for the three models that reason before they answer
+  (Claude Sonnet, Claude Haiku, GPT), 150 for Gemini, 40 for Qwen and DeepSeek. These six numbers
+  are guesses. Step 0 replaces them.
+
+With these assumptions 1,000 calls cost about: Claude Sonnet $5.7, GPT $11, Claude Haiku $1.4,
+Gemini $1.3, Qwen $0.5, DeepSeek $0.5. The two expensive models cost about seven times as much per
+call as the four others together cost per model, which is why the larger runs are split in two
+(section 7).
+
+After step 0, replace the estimate of any step with a measured one: take `usd_per_1k_calls` per
+model from `python -m bcmvp.telemetry runs/lab/vm_contact`, and multiply by the "calls per model" of
+the step. Follow-up calls are longer than first calls, so add a fifth for the dialogue steps.
+
+The worst case of a config is every call at its cap with every output token used. For the `vm_`
+configs it is between $109 and $260 per step. It cannot be reached: the lab's `max_usd` and the
+gate's arm stop the run long before.
+
+## 7. Real runs on the AWS runner, in order of priority
+
+### 7.1 Before the first paid call
+
+1. The runner is up and `bc-verify` passed at the head of `bearclaw/mvp` (section 2, last note).
+2. `bc-status` shows the gate healthy and the spend of today and in total.
+3. Each of the six models answered one tiny call: `sudo bc-smoke anthropic:us.anthropic.claude-sonnet-5-5 ...`
+   (the runner's README, "Deploy", step 6). A model that fails there fails here too.
+4. No other job is running. Never start the same config twice at once (section 6.3, point 4).
+
+Every command below is typed on the runner as written. `bc-run` starts it as the lab user from
+`bearclaw/mvp`, with the gate's variables set, inside tmux, and arms the gate for this job only.
+The default length of an arm is 12 hours (`--hours`).
+
+### 7.2 The six models
+
+The same six entries stand in every `configs/vm_*.yaml` (`tests/test_lab_vm_configs.py` fails if
+one of them differs between two files, or breaks a rule of the gate).
+
+| Name in reports | Model id | Maker | Output cap | Reasoning setting |
+|---|---|---|---|---|
+| `claude-sonnet` | `us.anthropic.claude-sonnet-5-5` | Anthropic | 1,200 | adaptive thinking, effort low |
+| `claude-haiku` | `us.anthropic.claude-haiku-5-5` | Anthropic | 1,200 | adaptive thinking, effort low |
+| `gpt-sol` | `us.openai.gpt-6-sol` | OpenAI | 3,000 | `reasoning_effort: low` |
+| `qwen` | `qwen.qwen3-next-80b-a3b` | Alibaba | 800 | none |
+| `deepseek` | `deepseek.v3.2` | DeepSeek | 800 | none |
+| `gemini-flash` | `gemini-3.5-flash` | Google | 1,200 | provider default |
+
+Choices made here that are assumptions of the experiment, to be confirmed by the person who owns
+the research question:
+
+- **The two Claude models run at effort `low`.** On these models thinking cannot be switched off
+  with the old `thinking: disabled` setting, and thinking tokens count inside the output cap. At the
+  provider's default effort a cap of 1,200 tokens risks replies with no text. The setting is sent as
+  `output_config: {effort: low}`. The gate does not inspect this field (it inspects
+  `reasoning_effort` and `thinking`), so it is checked only by the test named above.
+- **No temperature is set for any model** (the provider's default). Several of these models refuse a
+  request that sets one.
+- **No probe entries.** Probe mode reads the probabilities of the first output token. Whether the
+  Bedrock endpoints return them was not checked, and the Anthropic path of the client returns none.
+  Question 0.4 is therefore not covered by these configs.
+- **"Wide" and "strong".** The wide runs use the four low-cost models at full size. The strong runs
+  use Claude Sonnet and GPT on a fifth of the scenarios (300 instead of 1,500 or 1,200), with the
+  same seed and the same profile.
+
+### 7.3 The steps
+
+Costs are the estimates of section 6.5, at upper-bound prices and guessed output sizes. "Lab stop"
+is the `max_usd` of the config's `budget` block; "arm" is the `--max-usd` of the command.
+
+| Step | Command (after `sudo bc-run --max-usd <arm> <job>`) | Questions it serves | Decisions per model | Calls per model, about (at most) | Estimated cost | Lab stop | Arm |
+|---|---|---|---|---|---|---|---|
+| 0 | `python -m bcmvp.lab run configs/vm_contact.yaml` | none: does every model answer readably, what does a call cost | 30 | 38 (90) | $0.8 | $3 | $5 |
+| 1 | `python -m bcmvp.lab canary run configs/vm_canary.yaml` | 0.1, 9.1 | 200 | 254 (600) | $5 | none | $10 |
+| 2a | `python -m bcmvp.lab run configs/vm_standard_b2c_wide.yaml` | 0.2, 0.3, 0.5, 1.1 to 1.4, 1.7, 1.8, 2.3, 2.5, 2.6, 3.1 to 3.3, 3.5, 3.6, 3.8, 3.9, 4.1, 4.2, 4.5, 6.3, 9.2 | 3,542 | 4,513 (10,626) | $16 | $20 | $22 |
+| 2b | `python -m bcmvp.lab run configs/vm_standard_b2c_strong.yaml` | the same, on the two expensive models | 702 | 894 (2,106) | $15 | $20 | $22 |
+| 3a | `python -m bcmvp.lab run configs/vm_manip_b2c_wide.yaml` | 3.4, 3.7, 3.10, 4.7, 9.3 | 3,136 | 3,769 (9,408) | $14 | $20 | $22 |
+| 3b | `python -m bcmvp.lab run configs/vm_manip_b2c_strong.yaml` | the same, on the two expensive models | 762 | 916 (2,286) | $15 | $20 | $22 |
+| 4 | `python -m bcmvp.lab run configs/vm_frames_b2b_wide.yaml` | 7.1, 7.2, 7.5 | 2,044 | 3,119 (6,132) | $13 | $18 | $20 |
+| 5 | `python -m bcmvp.lab run configs/vm_dialogue_b2c_wide.yaml` | 6.5, 6.6, 6.7 | 1,527 | 2,236 (6,108) | $9 | $12 | $14 |
+| 6 | `python -m bcmvp.lab run configs/vm_terms_b2b_wide.yaml` | 7.9 | 1,000 | 1,540 (5,000) | $7 | $12 | $14 |
+| 7 | `python -m bcmvp.lab sellers configs/vm_sellers.yaml` | 5.1 to 5.4 | 800 sale opportunities | 2,400 in all, one model | $3 | none | $12 |
+| 8 | `python -m bcmvp.lab arena configs/vm_arena.yaml` | 5.6 | 72 moves | 72 in all (stop at 100) | $0.1 | calls only | $3 |
+
+The full first command of each step is written at the top of its config file, for example:
+
+```bash
+sudo bc-run --max-usd 5 vm-contact python -m bcmvp.lab run configs/vm_contact.yaml
+bc-status                                             # job state, spend, calls and tokens per model
+python -m bcmvp.telemetry runs/lab/vm_contact         # after it ended: errors, tokens, usd_per_1k_calls
+```
+
+**Why this order.** Step 0 is the cheapest way to find every problem that makes a larger run
+worthless: a model id the gate refuses, a setting a provider rejects, replies the parser cannot
+read, an output cap that reasoning eats. Step 1 freezes each model's baseline before any number is
+taken from it, so a later change of the model behind the same id can be seen. Step 2 is the run
+that most questions read from. Step 3 holds the questions that were picked as the most commercial
+ones (the brand premium, who the agent works for, hostile seller text). Steps 4 to 8 follow the
+build order of the waves.
+
+**What fits under the gate's caps as they are.** The estimates add up to about $99. The gate allows
+$25 a day and $75 in total. Steps 0 to 3b add up to about $66 and fit, if the estimates hold. The
+later steps need the total cap raised by the owner of `models.allow.yaml`, or real prices in that
+file and in the configs, which should bring the sum down. At $25 a day, two of the larger steps do
+not fit into one day.
+
+**What to check after step 0, before spending more.** Read `runs/lab/vm_contact/report.md` and the
+telemetry table, per model:
+
+- `error_rate` is 0. An error with status 403 and `gate_refused` is a mismatch between a model entry
+  and the allowlist. A status 400 is a setting the provider rejects. An error text with
+  `stop_reason=max_tokens` or `finish_reason=length` is a reply whose tokens all went into reasoning:
+  that model needs a lower effort or a higher cap (the cap must be raised in the allowlist first).
+- In `decisions.jsonl`, the share of rows with `end: "unreadable"` is small. If one model is above
+  about 5%, look at the `text` of those rows before any larger run: the parser may need that
+  model's way of writing a choice, and a reply that is dropped silently is a biased sample.
+- `tokens_out` per call, to replace the guesses of section 6.5, and `usd_per_1k_calls`.
+
+**After each `run` step, on its run folder, at no cost:**
+
+```bash
+python -m bcmvp.lab report runs/lab/<run>                 # rebuilds report.md
+python -m bcmvp.lab interpret runs/lab/<run>              # readings of chains 2 and 4 the data supports
+python -m bcmvp.lab anchor export runs/lab/<run> --n 20   # the 20 sharpest scenarios for the buyer-agent panel (9.4, 9.5)
+python -m bcmvp.lab equilibrium profiles/b2c_parcel_2026.yaml --run runs/lab/<run> --model <name> --lever free_returns   # 5.7
+```
+
+`docs/TRACEABILITY.md` has one row per question (all 72) with the command, the function and the
+known-answer check behind its number.
+
+### 7.4 Questions that have no `vm_` config yet
+
+These run on today's code and need only a copy of a smoke config with real models. Take the
+`models:` block and the `budget:` line from any `vm_` file, set `run:` to the new file's name, and
+check the size with `--dry` before the first call.
+
+| Questions | Start from | Note |
+|---|---|---|
+| 3.11 (sales language, "Was $X") | `configs/lab_language.yaml` | |
+| 3.12 (dose response of a purchase count) | `configs/lab_dose.yaml` | |
+| 2.7 (consistency of preferences) | `configs/vm_manip_b2c_wide.yaml` with `kinds: ["pairs"]` and `samples: 5` | needs an odd number of samples, 5 or more |
+| 3.13 (model-written vs human-written copy) | `configs/vm_manip_b2c_wide.yaml` with `kinds: ["tag:copy_llm"]` | NOT meaningful yet: the copy library holds placeholder texts, real human copy is needed first |
+| 7.3 to 7.7, 8.1, 8.2, 8.4 (levers across the four market profiles) | `configs/lab_survival_smoke.yaml` | four runs in one command; a budget block applies to each run separately |
+| 8.3 (a small model as the buyer) | `configs/lab_small_model.yaml` | |
+| 7.8 (fake quote against a B2B seller) | `configs/vm_sellers.yaml` with a B2B `profile:` | |
+| a strong-model version of steps 4 to 6 | the step's `_wide` file with the two entries of a `_strong` file | cut `n_scenarios` to a fifth and keep the budget line |
+
+No model call at all: `fees` (4.6, 8.4), `belief` (6.2), `equilibrium` without `--run` (5.7),
+`firewall` (3.7 on a corpus), `selfcheck` (5.5).
+
+### 7.5 Stopping a run, and what a stopped run leaves
+
+| What happened | What you see | What to do |
+|---|---|---|
+| The lab's budget was reached | the command prints `STOPPED BY THE RUN BUDGET`, exit code 3, manifest `stopped: "budget"`, rows with error `budget: ...` | Raise `max_usd` in the config and the arm, start the same command again. Paid answers come from the cache. |
+| The gate's arm or a cap was reached | exit code 0, many error rows with `gate_refused`, `bc-status` shows the cap | Arm again (the next day for the daily cap) and start the same command again. |
+| You want it to stop now | `sudo bc-stop --kill` refuses every model call at once and ends all jobs; `sudo bc-stop off` lifts it | `decisions.jsonl` holds every finished batch of 200. Start the same command again to continue. |
+| The VM stopped or the session dropped | the job runs in tmux and survives a dropped session; after a VM stop the arm is gone | Start the VM, start the same command again. |
+
+A report of a partly finished run can be built with `python -m bcmvp.lab report runs/lab/<run>`. Its
+numbers come from the decisions that ran, so say that when quoting them.
+
+## 8. Command reference
+
+Run by hand from `bearclaw/mvp` with the virtual environment active and `PYTHONPATH=.` (on the AWS
+runner `bc-run` and `bc-env` do this). Every command marked "ran" ended with exit code 0 on scripted
+buyers.
 
 | Command | What it does | Checked |
 |---|---|---|
-| `python -m bcmvp.lab run <config> [--reps 200] [--ledger]` | Runs a lab config, writes `runs/lab/<run>/`, prints `report.md`. A real-model run is appended to the ledger. | ran |
+| `python -m bcmvp.lab run <config> [--dry] [--reps 200] [--ledger]` | Runs a lab config, writes `runs/lab/<run>/`, prints `report.md`. `--dry` makes no call and prints the size. Exit code 3 when the run budget stopped it. A real-model run is appended to the ledger. | ran |
 | `python -m bcmvp.lab report <run_dir> [--reps 200] [--ledger]` | Rebuilds the report of an existing run folder without calling a model. | ran |
-| `python -m bcmvp.lab ledger` | Prints the ledger, one line per run. On a fresh clone it prints "ledger is empty". | ran |
-| `python -m bcmvp.lab selfcheck` | Runs every estimator on scripted data with a known answer (24 checks). Exit code 1 if one fails. | ran |
-| `python -m bcmvp.lab fees <profile> [--fees 0,0.1,0.2,0.3] [--episodes 400]` | Shows what a channel commission does to the seller's best offer and profit. No model call. | ran |
+| `python -m bcmvp.lab ledger` | Prints the ledger, one line per run. | ran |
+| `python -m bcmvp.lab selfcheck` | Runs every estimator on scripted data with a known answer (30 checks). Exit code 1 if one fails. | ran |
+| `python -m bcmvp.lab fees <profile> [--fees 0,0.1,0.2,0.3] [--episodes 400]` | What a channel commission does to the seller's best offer and profit. No model call. | ran |
 | `python -m bcmvp.lab sellers <config>` | Runs the seller arms of a config and prints the score tables. | ran |
-| `python -m bcmvp.lab belief <profile> [--noise 0.4] [--episodes 500] [--ask-drop 0.03]` | Compares a one-size offer with reading the buyer and with asking, on scripted buyers. | ran |
+| `python -m bcmvp.lab belief <profile> [--noise 0.4] [--episodes 500] [--ask-drop 0.03]` | One-size offer vs reading the buyer vs asking, on scripted buyers. | ran |
 | `python -m bcmvp.lab survival <config> [--reps 100]` | Runs one experiment on several market profiles and lines the levers up. | ran |
 | `python -m bcmvp.lab interpret <run_dir>` | Writes `interpret.md`: eight readings of how the buyers of a run decide. | ran |
 | `python -m bcmvp.lab anchor export <run_dir> [--n 20] [--model NAME]` | Exports the sharpest scenarios for the panel of real buyer agents. | ran |
 | `python -m bcmvp.lab anchor score <run_dir> <results.tsv>` | Scores the panel's filled-in answers against the lab's predictions. | not run (needs a filled results file) |
 | `python -m bcmvp.lab canary run <config> [--ledger]` | Asks the frozen 50 scenarios and compares with the model's last canary run. Always pays in full. | ran |
-| `python -m bcmvp.lab canary freeze <profile file>` | Freezes a new canary set for a profile. Do this once per new profile; never for an existing one. | not run (it writes into `canary/`) |
-| `python -m bcmvp.lab equilibrium <profile> [--run DIR] [--model NAME] [--lever FIELD] [--sellers 3] [--reps 200] [--out DIR]` | Shows where offers end when rival sellers react and what a lever is then worth. No model call. | ran |
-| `python -m bcmvp.lab arena <config> [--out DIR]` | Runs a repeated market in which seller seats set offers round after round, and reports the collusion index. | ran |
+| `python -m bcmvp.lab canary freeze <profile file>` | Freezes a new canary set for a profile. Once per new profile; never for an existing one. | ran for the ten shipped profiles |
+| `python -m bcmvp.lab equilibrium <profile> [--run DIR] [--model NAME] [--lever FIELD] [--sellers 3] [--reps 200] [--out DIR]` | Where offers end when rival sellers react, and what a lever is then worth. No model call. | ran |
+| `python -m bcmvp.lab arena <config> [--out DIR]` | A repeated market in which seller seats set offers round after round; reports the collusion index. | ran |
+| `python -m bcmvp.lab firewall <profile> [--corpus attacks/seed_corpus.json]` | Scores the message firewall against an attack corpus on a profile's offers. No model call. | ran |
+| `python -m bcmvp.telemetry runs/lab/<run>` | Per model: calls, errors, latency, tokens, USD per 1,000 calls, from `calls.jsonl`. | ran |
 
-Configs `configs/lab_*.yaml`:
+Smoke configs (scripted, no network, no cost). Each shows that an instrument reads back what was
+planted; none says anything about a real model.
 
-| Command | What it does | Model calls |
-|---|---|---|
-| `python -m bcmvp.lab run configs/lab_smoke_b2c.yaml` | Basic smoke run on the 2026 consumer profile, with a probe entry and "what if" twins. | none (scripted) |
-| `python -m bcmvp.lab run configs/lab_dose.yaml` | Dose-response run: the purchase count at four levels, read back as a curve. | none (scripted) |
-| `python -m bcmvp.lab run configs/lab_language.yaml` | Sales-language run: authority, scarcity, loss aversion and "Was $X" lines. | none (scripted) |
-| `python -m bcmvp.lab run configs/lab_ranker_smoke.yaml` | A buyer that is not an LLM: a rule-based ranker in the buyer's seat, on the 2030 B2B profile. | none (scripted) |
-| `python -m bcmvp.lab run configs/lab_interpret_smoke.yaml` then `python -m bcmvp.lab interpret runs/lab/lab_interpret_smoke` | Three stand-in "models" with the twins that the eight readings need. | none (scripted) |
-| `python -m bcmvp.lab sellers configs/lab_sellers_smoke.yaml` | The four seller arms, neutral and under five kinds of buyer pressure. | none (scripted) |
-| `python -m bcmvp.lab survival configs/lab_survival_smoke.yaml` | The same experiment on the four market profiles, with the lever survival table. | none (scripted) |
-| `python -m bcmvp.lab canary run configs/lab_canary_smoke.yaml` | Canary run on the frozen set of the 2026 consumer profile. | none (scripted) |
-| `python -m bcmvp.lab arena configs/lab_arena_smoke.yaml` | Repeated market with three competing seats; expected collusion index 0.00. | none (scripted) |
-| `python -m bcmvp.lab arena configs/lab_arena_collusion_smoke.yaml` | The same market with seats that collude tacitly; expected collusion index 1.00. | none (scripted) |
-| `python -m bcmvp.lab run configs/lab_small_model.yaml` | TEMPLATE for a real small model in the buyer's seat on the 2030 B2B profile. It needs three edits first (model id, the two variables, prices) and then makes about 5,000 real calls. | real, not run |
+| Command | What it shows |
+|---|---|
+| `python -m bcmvp.lab run configs/lab_smoke_b2c.yaml` | The basic run on the 2026 consumer profile, with a probe entry and "what if" twins. |
+| `python -m bcmvp.lab run configs/lab_dose.yaml` | Dose response: the purchase count at four levels, read back as a curve. |
+| `python -m bcmvp.lab run configs/lab_language.yaml` | Sales language: authority, scarcity, loss aversion and "Was $X" lines. |
+| `python -m bcmvp.lab run configs/lab_ranker_smoke.yaml` | A buyer that is not an LLM: a rule-based ranker in the buyer's seat. |
+| `python -m bcmvp.lab run configs/lab_interpret_smoke.yaml`, then `interpret` on its folder | Three stand-in "models" with the twins the eight readings need. |
+| `python -m bcmvp.lab run configs/lab_manip_smoke.yaml` | Wave 2: brand, price ending and copy tags; role, language and attack twins. |
+| `python -m bcmvp.lab run configs/lab_frames_b2b_smoke.yaml` | Wave 2: the purchasing policy as an order vs as information. |
+| `python -m bcmvp.lab run configs/lab_dialogue_b2c_smoke.yaml` | Wave 3: the seller asks a question; the private brief; what an answer gives away. |
+| `python -m bcmvp.lab run configs/lab_terms_b2b_smoke.yaml` | Wave 3: negotiation over price and terms, the share of the gain that was realized. |
+| `python -m bcmvp.lab sellers configs/lab_sellers_smoke.yaml` | The four seller arms, neutral and under five kinds of buyer pressure. |
+| `python -m bcmvp.lab survival configs/lab_survival_smoke.yaml` | One experiment on the four market profiles, with the lever survival table. |
+| `python -m bcmvp.lab canary run configs/lab_canary_smoke.yaml` | A canary run on the frozen set of the 2026 consumer profile. |
+| `python -m bcmvp.lab arena configs/lab_arena_smoke.yaml` | A repeated market with three competing seats; expected collusion index 0.00. |
+| `python -m bcmvp.lab arena configs/lab_arena_collusion_smoke.yaml` | The same market with seats that collude tacitly; expected collusion index 1.00. |
+| `python -m bcmvp.lab run configs/lab_small_model.yaml` | NOT a smoke run: a template for a real small model on a local server. |
 
-To be completed by the reviewer: waves 2 and 3 commands.
+## 9. Known gaps
 
-## 8. Known gaps found while preparing this
+Things that would break, mislead or cost money. Ordered by how much they matter. Gaps of the first
+draft of this page that are closed now are listed at the end.
 
-Things that would break, mislead or cost money on a fresh VM. Ordered by how much they matter.
-
-1. **The branch on GitHub is behind.** `origin/bearclaw/mvp` is at commit `796e60b`. The local
-   branch is one commit ahead (`9f8d9cd`: `attacks/seed_corpus.json` and `docs/CONTRACTS.md`), has
-   no upstream configured, and the working tree holds uncommitted lab work. The four new files this
-   page relies on, and this page itself, are not committed either. A clone on the VM gets none of
-   that until it is committed and pushed.
-2. **There is no budget stop.** See section 6. A provider-side spend cap on every key is required.
-3. **One dependency was hidden: `tabulate`.** No file imports it, but pandas loads it inside
-   `DataFrame.to_markdown()`, which `bcmvp/telemetry.py:70-73`, `bcmvp/analyze.py` and
-   `bcmvp/modules/pool_mechanisms.py:108` call. The development machine has it installed globally,
-   so nothing failed there. In the first clean environment, built from the imports alone, the suite
-   failed: `1 failed, 248 passed`, `tests/test_e2e.py::test_q1b_end_to_end_cli`, "ImportError:
-   `Import tabulate` failed". It is now pinned in `requirements-lab.txt` and the lock file.
-4. **Plain `python -m pytest -q tests` reads the upstream package's pytest settings.** pytest walks
-   up to the repository root and takes `[tool.pytest.ini_options]` from the root `pyproject.toml`
-   (lines 69-82): `addopts = "-v --tb=short"`, `asyncio_mode`, and `env_files = ["dev.env"]`. With
-   the lock file's environment the three plugin options are unknown and only produce warnings. On a
-   machine that has a pytest env-file plugin installed, the tests would load the root `dev.env`.
-   `verify.sh` switches this off (`-c /dev/null --rootdir <this folder>`,
-   `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`). The test count is the same either way.
-5. **A missing key does not stop a run.** The `KeyError` for an unset key variable is treated like
-   a network error: 5 tries, about 16 seconds per call, then an error row; the run continues and
-   exits with code 0 (`bcmvp/core/llm.py:296-308`, `331`). With the 4,500 first calls of
-   `configs/lab_small_model.yaml` at `concurrency: 2` that is roughly eight hours of nothing. Check
-   the variables before starting a real run.
-6. **Paths and defaults that exist only on the founders' Mac.** `scripts/mac_pilot.sh:6` and
-   `scripts/mac_azure.sh:5` load `$HOME/BearClaw/marketplace-battle-test/.env` unless `ENV_FILE` is
-   set; `scripts/mac_pilot.sh:9` expects a local model server at `http://localhost:11435/v1`. The
-   comments in `configs/q1_pilot_free.yaml:3-5` and `configs/q1_pilot_azure.yaml:4-9` say the same.
-   These belong to the locked experiment, not to the lab, and `tests/test_lab_boundary.py` forbids
-   editing them in a lab change. The lab code itself contains no home-directory path. Do not use
-   the two scripts on the VM.
-7. **No lab config can call a hosted model as it stands.** `configs/lab_small_model.yaml` is the
-   only lab config with a real model, and it is a template: `model: "EDIT-model-id"` in two places,
-   prices 0.0, variables `OLLAMA_OPENAI_URL` and `OLLAMA_KEY`. No file names
-   `BEDROCK_OPENAI_BASE_URL`, `BEDROCK_ANTHROPIC_BASE_URL` or `BEDROCK_PROXY_KEY` yet. The client
-   can only send a fixed key in a header (`Authorization: Bearer` and `api-key` for `openai`,
-   `x-api-key` for `anthropic`); it cannot sign AWS requests. The AWS proxy must therefore accept a
-   fixed key, serve `<base>/chat/completions` for the OpenAI shape and `<base>/v1/messages` for the
-   Anthropic shape (`bcmvp/core/llm.py:338` and `363`).
-8. **An unset base URL silently means the public endpoint.** For `provider: openai` the default is
+1. **Nothing here was run against a real model.** Model ids, the reasoning settings, the output
+   caps and every cost number are untested until step 0. The configs match the gate's allowlist as
+   it was read on 2026-12-15; when that file changes, `tests/test_lab_vm_configs.py` must change
+   with it.
+2. **Commands without a full lab budget.** `canary run` and `sellers` (none), `arena` (calls
+   only), `survival` (per profile, and a stop is not signalled by the exit code). See section 6.3.
+3. **Plain `python -m pytest -q tests` reads the upstream package's pytest settings.** pytest walks
+   up to the repository root and takes `[tool.pytest.ini_options]` from the root `pyproject.toml`.
+   On a machine that has a pytest env-file plugin installed, the tests would load the root
+   `dev.env`. `verify.sh` switches this off. The test count is the same either way.
+4. **One dependency was hidden: `tabulate`.** No file imports it, but pandas loads it inside
+   `DataFrame.to_markdown()`. The development machine had it installed globally. In the first clean
+   environment one test failed. It is pinned in `requirements-lab.txt` and the lock file now.
+5. **Paths and defaults that exist only on the founders' Mac.** `scripts/mac_pilot.sh` and
+   `scripts/mac_azure.sh` load an env file from the Mac's home folder and expect a local model
+   server. These belong to the locked experiment, and `tests/test_lab_boundary.py` forbids editing
+   them in a lab change. The lab code contains no home-directory path. Do not use the two scripts on
+   the VM.
+6. **An unset base URL silently means the public endpoint.** For `provider: openai` the default is
    `https://api.openai.com/v1`, for `provider: anthropic` it is `https://api.anthropic.com`
    (`bcmvp/core/llm.py:330`, `353`). If only the key variable of a pair is set, that key is sent to
-   the public endpoint. Related: both providers share the default names `OPENAI_BASE_URL` and
-   `OPENAI_API_KEY` (`llm.py:42-43`), so an `anthropic` entry that names no variables reads the
-   OpenAI ones.
-9. **Two names for one variable.** The commented seller-model examples in
-   `configs/lab_arena_smoke.yaml:6` and `configs/lab_sellers_smoke.yaml:4` use `GEMINI_BASE_URL`;
-   every other config and `scripts/mac_pilot.sh` use `GEMINI_OPENAI_BASE_URL`. Copying the example
-   without setting that exact name triggers gap 8.
-10. **The tests write into the same cache as real runs.** Tests pass a temporary folder for the run
-    output, but the lab runner's cache path is fixed to `cache/lab` (`bcmvp/lab/run.py:321`,
-    `bcmvp/lab/seller.py:447`); unlike the older runner (`bcmvp/run.py:85`) it has no `cache_dir`
-    option. The entries are scripted answers with their own keys, so they cannot be mistaken for a
-    real model's answers, but the file grows with every test run.
-11. **Probe mode has no probabilities on the Anthropic path.** Token probabilities are read only
-    from OpenAI-shaped replies (`bcmvp/core/llm.py:344-350`); the Anthropic path returns none
-    (`llm.py:352-368`), so a probe entry behind `provider: anthropic` falls back to the single
-    letter. This matters for a probe run through the Anthropic side of the AWS proxy.
-12. **Files the tests read that git could have ignored.** The root `.gitignore` ignores every
-    `*.json`. `git check-ignore` confirms that `canary/MANIFEST.json`,
-    `tests/test_lab_boundary_manifest.json` and `attacks/seed_corpus.json` are un-ignored by
-    `bearclaw/mvp/.gitignore` (lines 3-5), and all three are present in the fresh clone. The gap is
-    for the future: a new JSON data file in any other place (for example under `profiles/`,
-    `copy/` or `canary/`) is silently left out of git, works on the machine where it was made and is
-    missing on the VM.
-13. **The ledger is not ignored and not yet created.** `ledger/runs.jsonl` and
-    `ledger/canary.jsonl` will show up on the VM as new untracked files after the first real run.
-    They are lost with the VM unless someone commits or copies them (section 5).
-14. **A stray file breaks one test.** `tests/test_lab_boundary.py:21-39` fails when any file that is
-    not in its manifest appears under `bcmvp/` (outside `bcmvp/lab/`), `worlds/` or `scripts/`: an
+   the public endpoint. On the AWS runner this cannot spend: the lab user reaches loopback only.
+   Related: both providers share the default names `OPENAI_BASE_URL` and `OPENAI_API_KEY`
+   (`llm.py:42-43`).
+7. **Two names for one variable.** The commented seller-model examples in
+   `configs/lab_arena_smoke.yaml` and `configs/lab_sellers_smoke.yaml` use `GEMINI_BASE_URL`; every
+   other config uses `GEMINI_OPENAI_BASE_URL`. Use `configs/vm_sellers.yaml` and
+   `configs/vm_arena.yaml` instead of copying those examples.
+8. **The tests write into the same cache as real runs** unless a config names `cache_dir`. The
+   entries are scripted answers with their own keys, so they cannot be mistaken for a real model's
+   answers, but the file grows with every test run.
+9. **A reasoning setting sent through `extra` is not checked by the lab.** The `reasoning:` label
+   of a model entry is free text for reports; the field that really reaches the provider is in
+   `extra`. The two can disagree without any error. The `vm_` test pins them for the six shipped
+   entries only.
+10. **Open defects in locked code, recorded and not fixed here** (outside the lab's boundary; see
+    `docs/DEVIATIONS.md`, row "all"): the duplicate in-flight calls of section 6.3 point 4, and a
+    crash of the locked experiment's own runner when a model entry carries `maker`
+    (`bcmvp/run.py:84`). The lab's runner strips `maker` (`run.model_specs`), so lab configs are
+    not affected.
+11. **A stray file breaks one test.** `tests/test_lab_boundary.py` fails when any file that is not
+    in its manifest appears under `bcmvp/` (outside `bcmvp/lab/`), `worlds/` or `scripts/`: an
     editor backup, a `.DS_Store`. Keep those folders clean on the VM.
-15. **The notebook is not covered.** `notebooks/make_explore.py` imports `nbformat`, `nbclient` and
-    `matplotlib`, which are not in the lock file. The lab and the tests do not need them.
-16. **Times have no time zone.** `started` and `finished` in the manifest and the ledger are local
-    time without a zone (`bcmvp/lab/run.py:313`, `331`). A VM usually runs on UTC, the Mac does not,
-    so ledger lines from the two machines do not sort in true order.
-17. **Small differences between the development machine and the clean environment.** The
-    development machine has `pyarrow` installed globally, the lock file does not, and pandas then
-    stores text differently. The suite passes both ways and two smoke reports (`lab_ranker_smoke`,
-    `lab_dose`) were identical in both. pytest reports a different number of warnings (109 on the
-    development machine, 16 in the clean one) for the same code; it is the same warning each time.
-18. **Small errors in existing texts.** `bcmvp/core/llm.py:313` tells the reader to "run inside the
-    repo's uv environment", which is the upstream package's environment, not this lock file.
-    `LAB.md:624` says 17 known-answer checks; `selfcheck` runs 24.
-19. **What this page does not cover.** The uncommitted profiles that appeared in `profiles/` while
-    this was written are not in the token tables. Nothing here was tested with a real model, a real
-    key or a real endpoint.
+12. **Times have no time zone.** `started` and `finished` in the manifest and the ledger are local
+    time without a zone. A VM usually runs on UTC, the Mac does not, so ledger lines from the two
+    machines do not sort in true order.
+13. **The notebook is not covered.** `notebooks/make_explore.py` imports packages that are not in
+    the lock file. The lab and the tests do not need them.
+
+Closed since the first draft: the branch on GitHub was behind (pushed); there was no budget stop
+(section 6.1); a missing key did not stop a run (section 6.2, point 1); no partial result survived a
+kill (section 5); no lab config could call a hosted model (the `vm_` configs); the runner's cache
+path could not be changed (`cache_dir`); `LAB.md` gave a stale count of known-answer checks.

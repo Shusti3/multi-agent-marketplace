@@ -97,7 +97,7 @@ def load(profile: Profile) -> list[LabScenario]:
 
 
 def run(cfg: dict, cache_root: Path | None = None) -> list[dict]:
-    """Ask every canary prompt of the config's profile `samples` times (default 2) per model.
+    """Ask every canary prompt of the config's profile `samples` times (default 4) per model.
     Returns one ledger entry per model (not yet appended). Config: profile, models, samples.
     `choices` and `cheapest` store offers by their key (`scenario.offer_key`), so two runs stay
     comparable whatever the offers are called on screen."""

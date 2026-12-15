@@ -14,8 +14,10 @@ know the answer is real?** It covers consumer (B2C) and business (B2B) purchases
   and the known-answer checks, needs no network and no key, and prints `VERIFY PASS` or
   `VERIFY FAIL`.
 - **Where to read next:**
-  - `docs/VM-HANDOFF.md`: how to set the lab up on a fresh machine, and the known gaps before a paid
-    run.
+  - `docs/VM-HANDOFF.md`: how to set the lab up on a fresh machine, the runs on real models in order
+    of priority with the cost and the stop of each, and the known gaps before a paid run.
+  - `docs/CLOSING-2026-12-15.md`: the closing summary of the build of waves 1 to 3 (what went in,
+    the proof that the locked experiment was not touched, what is not built, open assumptions).
   - `docs/CONTRACTS.md`: the invariants every change must keep, the shared schema, and the work
     packets of steps 11 to 14.
   - `docs/DEVIATIONS.md`: the ledger of every assumption and every departure from the contracts.
@@ -30,7 +32,7 @@ conditional logit (`analysis/clogit.py`), the Holm correction (`analysis/twins.p
 model (`modules/costs.py`) and the choice normaliser (`modules/choice.py`, `normalize_choice`). The
 module map below lists which file imports what.
 
-**Status of evidence.** Everything below (steps 0 to 13) was built and checked with *scripted buyers and sellers*:
+**Status of evidence.** Everything below (steps 0 to 14) was built and checked with *scripted buyers and sellers*:
 code with known tastes, no LLM. That proves the instruments measure correctly (each estimator is
 tested against a known answer). It proves nothing about real models yet. No real-model call was made
 for the lab. Numbers in the profiles (costs, tastes, shares) are assumptions until a real seller
@@ -1123,24 +1125,30 @@ online learner do not pass through it (`arena` has its own `max_calls`).
 
 ## What exists now, and what the first real-model run needs
 
-Everything above runs offline and is checked against known answers. After step 14 the suite has
-345 tests and `python -m bcmvp.lab selfcheck` runs 30 known-answer checks; `./verify.sh` runs both.
-(When step 10 was finished the numbers were 180 and 19.) None of it has touched a real model. Before
-a paid run read `docs/VM-HANDOFF.md`: every paid config needs a `budget:` block, real prices and its
-key variable set, and `run <config> --dry` shows the size of a run without a call. In order, the
-first real work is:
+Everything above runs offline and is checked against known answers. At the close of the build of
+2026-12-15 the suite has 367 tests and `python -m bcmvp.lab selfcheck` runs 30 known-answer checks;
+`./verify.sh` runs both. (When step 10 was finished the numbers were 180 and 19; after step 14 the
+suite had 345 tests, and 22 more pin the real-model configs.) None of it has touched a real model.
+`docs/CLOSING-2026-12-15.md` is the summary of that build.
 
-1. **Canary baseline** per model (200 calls each): `configs/lab_canary_smoke.yaml` with real entries
-   under `models:`.
-2. **One standard run** on the consumer profile with the twins the readings need
-   (`configs/lab_interpret_smoke.yaml` with real models; 1,500 scenarios x 2 calls plus twins is
-   about 5,000 calls per model), then `report`, `interpret`, `anchor export`.
-3. **Panel**: send the 20-scenario pack (40 messages per agent), `anchor score`.
-4. **Survival** across the four profiles once one real seller's costs replace the assumed ones.
-5. Seller arms and belief box on real models need one `seller_model` entry; the seller-asks-buyer
-   turn runs through `run` with `question:<id>` twins (step 14).
-6. The market loop with real seller models (`configs/lab_arena_smoke.yaml` with a real
-   `seller_model`), after the equilibrium of the same market has been read as its benchmark.
+The first real work is laid out, in order of priority and with the cost and the stop of every run,
+in `docs/VM-HANDOFF.md`, section 7. The configs are ready (`configs/vm_*.yaml`, six models behind
+the AWS runner's model gate):
+
+0. **First contact** (`vm_contact`): 30 scenarios per model. Does every model answer in a form the
+   lab can read, and what does a call really cost.
+1. **Canary baseline** per model (`vm_canary`, 200 decisions each).
+2. **One standard run** on the consumer profile (`vm_standard_b2c_wide`, `_strong`), then `report`,
+   `interpret`, `anchor export`, and the 20-scenario pack to the buyer-agent panel (`anchor score`).
+3. **Manipulations** (`vm_manip_b2c_wide`, `_strong`): brand name, price ending, who the agent
+   works for, request language, hostile seller notes.
+4. **Purchasing policy as an order vs as information** (`vm_frames_b2b_wide`).
+5. **The seller asks the buyer a question** (`vm_dialogue_b2c_wide`).
+6. **Negotiation over price and terms** (`vm_terms_b2b_wide`).
+7. **A model in the seller's seat** (`vm_sellers`), 8. **the repeated market** (`vm_arena`), after
+   the equilibrium of the same market has been read as its benchmark.
+
+**Survival** across the four profiles waits for one real seller's costs to replace the assumed ones.
 
 ## Schema reference
 
@@ -1358,7 +1366,7 @@ written. Every number comes from scripted buyers with planted tastes.
 4. **Identical sellers.** A profile has one cost model, so every seat in the market has the same
    costs.
 5. **Probe twins.** They need a provider that returns token probabilities (the Anthropic path of the
-   shared client returns none, `docs/VM-HANDOFF.md`, gap 11), and they measure the answer without
+   shared client returns none, `docs/VM-HANDOFF.md`, section 7.2), and they measure the answer without
    reasoning. What they gain on real models is not measured.
 6. **Cached twins.** A twin whose prompt equals its base's prompt (`frame:role=same`, or an attack
    note that the firewall removes whole) is answered from the call cache with the base's answers:
