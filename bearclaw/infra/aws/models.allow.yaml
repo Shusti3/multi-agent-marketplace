@@ -33,7 +33,7 @@ models:
     price_out: 1.35 # Bedrock $1.20 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none]
-    rpm: 720
+    rpm: 90
     concurrency: 24
 
   - id: qwen.qwen3-32b-v1:0               # question 8.3 only (a small model as the buyer)
@@ -42,7 +42,7 @@ models:
     price_out: 0.70 # Bedrock $0.60 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none]
-    rpm: 720
+    rpm: 90
     concurrency: 24
 
   - id: openai.gpt-oss-120b-1:0           # OpenAI open weights: first-party AWS, credit-covered
@@ -51,7 +51,7 @@ models:
     price_out: 0.70 # Bedrock $0.60 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 3000
     reasoning: [low, medium]
-    rpm: 720
+    rpm: 90
     concurrency: 24
 
   - id: mistral.mistral-large-3-675b-instruct # Mistral: first-party AWS
@@ -60,7 +60,7 @@ models:
     price_out: 1.65 # Bedrock $1.50 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none]
-    rpm: 720
+    rpm: 90
     concurrency: 24
 
   - id: moonshotai.kimi-k2.5              # Moonshot: strong open model while Claude/GPT-6 are not entitled
@@ -69,7 +69,7 @@ models:
     price_out: 3.30 # Bedrock $3.00 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none]
-    rpm: 720
+    rpm: 90
     concurrency: 24
 
   - id: zai.glm-5                         # Z.AI: strong open model while Claude/GPT-6 are not entitled
@@ -78,7 +78,7 @@ models:
     price_out: 3.55 # Bedrock $3.20 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none]
-    rpm: 720
+    rpm: 90
     concurrency: 24
 
   - id: deepseek.v3.2
@@ -87,5 +87,5 @@ models:
     price_out: 2.10 # Bedrock $1.85 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none]
-    rpm: 720
+    rpm: 90
     concurrency: 24
