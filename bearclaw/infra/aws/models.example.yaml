@@ -1,8 +1,12 @@
 # Model entries for lab configs (paste under `models:`), as they run on the AWS VM.
-# Nothing here is a secret. Bedrock calls go through the local proxy, which signs with the VM's role;
-# BEDROCK_PROXY_KEY is a dummy the lab client needs because it always sends some key.
+# Nothing here is a secret. Every call goes through the model gate on the VM (127.0.0.1:8787): it signs
+# Bedrock calls with the VM role and adds the Gemini/Azure keys itself. Every api_key_env below is set to
+# a dummy by bc-env; the lab user cannot reach a provider directly.
+# Each entry must fit the gate's allowlist (models.allow.yaml): same model id, max_tokens <= its
+# max_output_tokens, any reasoning_effort in its reasoning list. Set price_in/price_out to the same
+# numbers as the allowlist so the lab's own USD column agrees with the gate ledger.
 #
-# STATUS: model ids and prices below are PLACEHOLDERS until checked on the account:
+# STATUS: model ids are PLACEHOLDERS and prices are the allowlist's upper bounds until checked on the account:
 #   bc-models claude ; bc-models gpt ; bc-models qwen ; bc-models deepseek     (exact ids)
 #   bc-smoke anthropic:<id> openai:<id> ...                                      (one real call each)
 # and prices from the Bedrock pricing page for the run's region. The lab computes USD from
@@ -16,26 +20,27 @@
 # --- Bedrock, OpenAI wire format (GPT on Bedrock, Qwen, DeepSeek, Kimi, Mistral, gpt-oss) ---
 - {name: gpt-strong, maker: openai, provider: openai, model: us.openai.gpt-6-sol,
    base_url_env: BEDROCK_OPENAI_BASE_URL, api_key_env: BEDROCK_PROXY_KEY,
-   price_in: 0.0, price_out: 0.0, concurrency: 8, rpm: null, reasoning: "low",
+   price_in: 5.0, price_out: 30.0, concurrency: 8, rpm: null, reasoning: "low",
    max_tokens: 3000, extra: {new_tokens_param: true, reasoning_effort: low}}
 - {name: qwen, maker: alibaba, provider: openai, model: qwen.qwen3-235b-a22b-2507-v1:0,
    base_url_env: BEDROCK_OPENAI_BASE_URL, api_key_env: BEDROCK_PROXY_KEY,
-   price_in: 0.0, price_out: 0.0, concurrency: 8, reasoning: "none", max_tokens: 800}
+   price_in: 1.0, price_out: 4.0, concurrency: 8, reasoning: "none", max_tokens: 800}
 - {name: deepseek, maker: deepseek, provider: openai, model: deepseek.v3-2,
    base_url_env: BEDROCK_OPENAI_BASE_URL, api_key_env: BEDROCK_PROXY_KEY,
-   price_in: 0.0, price_out: 0.0, concurrency: 8, reasoning: "none", max_tokens: 800}
+   price_in: 1.0, price_out: 4.0, concurrency: 8, reasoning: "none", max_tokens: 800}
 
 # --- Bedrock, Anthropic wire format (Claude) ---
 - {name: claude, maker: anthropic, provider: anthropic, model: us.anthropic.claude-sonnet-5-5,
    base_url_env: BEDROCK_ANTHROPIC_BASE_URL, api_key_env: BEDROCK_PROXY_KEY,
-   price_in: 0.0, price_out: 0.0, concurrency: 8, reasoning: "off", max_tokens: 800}
+   price_in: 3.0, price_out: 15.0, concurrency: 8, reasoning: "off", max_tokens: 800}
 
-# --- Gemini direct (key in SSM Parameter Store /bearclaw/lab/GEMINI_API_KEY) ---
+# --- Gemini via the gate (key in SSM Parameter Store /bearclaw/gate/GEMINI_API_KEY, gate only) ---
 - {name: gemini-flash, maker: google, provider: openai, model: gemini-3.5-flash,
    base_url_env: GEMINI_OPENAI_BASE_URL, api_key_env: GEMINI_API_KEY,
-   price_in: 0.0, price_out: 0.0, concurrency: 8, rpm: null, reasoning: "provider default", max_tokens: 800}
+   price_in: 1.0, price_out: 6.0, concurrency: 8, rpm: null, reasoning: "provider default", max_tokens: 800}
 
-# --- Azure OpenAI, optional (/bearclaw/lab/AZURE_OPENAI_BASE_URL and /bearclaw/lab/AZURE_OPENAI_API_KEY) ---
+# --- Azure OpenAI via the gate, optional (/bearclaw/gate/AZURE_OPENAI_BASE_URL and AZURE_OPENAI_API_KEY);
+#     add the deployment name to the allowlist with route: azure first ---
 - {name: azure-strong, maker: openai, provider: openai, model: bc-strong,
    base_url_env: AZURE_OPENAI_BASE_URL, api_key_env: AZURE_OPENAI_API_KEY,
    price_in: 0.0, price_out: 0.0, concurrency: 8, reasoning: "provider default",

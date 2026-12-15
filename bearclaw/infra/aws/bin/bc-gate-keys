@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Runs as root before the gate starts (ExecStartPre=+). Copies provider keys from SSM Parameter Store
+# /bearclaw/gate/<ENV_NAME> (SecureString) into /run/bearclaw/gate.env, readable only by the gate user.
+#   GEMINI_API_KEY, AZURE_OPENAI_API_KEY, AZURE_OPENAI_BASE_URL (put them there yourself; never in git).
+# No parameters is fine: the gate then refuses gemini/azure calls with "no_key".
+set -uo pipefail
+. /etc/bearclaw.env
+out=/run/bearclaw/gate.env
+umask 077
+mkdir -p /run/bearclaw
+: > "$out.tmp"
+params="$(aws ssm get-parameters-by-path --path /bearclaw/gate/ --with-decryption --region "$BC_REGION" \
+  --query 'Parameters[].[Name,Value]' --output json 2>/dev/null || echo '[]')"
+while IFS=$'\t' read -r n v; do
+  [ -n "$n" ] || continue
+  k="${n##*/}"
+  [[ "$k" =~ ^[A-Z_][A-Z0-9_]*$ ]] && printf '%s=%q\n' "$k" "$v" >> "$out.tmp"
+done < <(printf '%s' "$params" | jq -r '.[] | @tsv')
+chown gate:gate "$out.tmp"; chmod 0400 "$out.tmp"; mv "$out.tmp" "$out"
+echo "gate keys loaded: $(cut -d= -f1 "$out" | tr '\n' ' ')"

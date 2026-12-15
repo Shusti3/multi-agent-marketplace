@@ -1,27 +1,50 @@
 #!/usr/bin/env bash
 # Start a lab job that survives logouts, in tmux, as user lab, from bearclaw/mvp:
-#   bc-run <job-name> <command ...>
-#   bc-run canary-gpt python -m bcmvp.lab canary run configs/lab_canary_smoke.yaml
+#   sudo bc-run [--max-usd X [--hours H]] <job-name> <command ...>
+#   sudo bc-run --max-usd 2 canary-gpt python -m bcmvp.lab canary run configs/lab_canary_smoke.yaml
+# With --max-usd the gate is armed for this job only (label = job name) and disarmed by a root
+# watcher when the job ends, however it ends. Without it the job runs, but every paid call is
+# refused unless someone armed the gate (bc-arm): offline commands need no money.
 # Writes /data/logs/<job>-<utc>.log and /data/jobs/<job>.json (start, end, exit code, commit) and
 # syncs results to S3 when the job ends. The VM does not idle-stop while a job is running.
 set -euo pipefail
-[ $# -ge 2 ] || { echo "usage: bc-run <job-name> <command ...>"; exit 2; }
+[ "$(id -u)" -eq 0 ] || { echo "run as root (sudo bc-run ...)"; exit 2; }
+usd=""; hours=12
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --max-usd) usd="${2:?--max-usd needs a number}"; shift 2 ;;
+    --hours)   hours="${2:?--hours needs a number}"; shift 2 ;;
+    --) shift; break ;;
+    -*) echo "unknown option $1"; exit 2 ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 2 ] || { echo "usage: bc-run [--max-usd X [--hours H]] <job-name> <command ...>"; exit 2; }
 job="$1"; shift
 [[ "$job" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "job name: letters, digits, . _ - only"; exit 2; }
 if runuser -u lab -- tmux has-session -t "$job" 2>/dev/null; then echo "job $job is already running"; exit 1; fi
+[ -f /run/bearclaw/STOP ] && { echo "STOP is set (sudo bc-stop off to lift it)"; exit 1; }
+curl -fsS http://127.0.0.1:8787/health >/dev/null || { echo "gate is DOWN: refusing to start (systemctl status bearclaw-proxy)"; exit 1; }
+if [ -n "$usd" ]; then
+  /usr/local/bin/bc-arm "$usd" "$hours" "$job"
+else
+  armed=$(curl -fsS http://127.0.0.1:8787/health | jq -r .armed)
+  [ "$armed" = true ] || echo "note: gate not armed: paid calls of this job will be refused (403 not_armed)"
+fi
 ts="$(date -u +%Y%m%dT%H%M%SZ)"
 log="/data/logs/$job-$ts.log"
 script="/data/jobs/$job.sh"
 commit="$(git -C /opt/bearclaw/lab rev-parse --short HEAD)"
 {
   echo '#!/usr/bin/env bash'
-  printf 'job=%q log=%q commit=%q cmd=%q\n' "$job" "$log" "$commit" "$*"
+  printf 'job=%q log=%q commit=%q cmd=%q usd=%q\n' "$job" "$log" "$commit" "$*" "${usd:-none}"
   cat <<'BODY'
 rec=/data/jobs/$job.json
 cd /opt/bearclaw/lab/bearclaw/mvp
 . /usr/local/bin/bc-env
-jq -n --arg job "$job" --arg cmd "$cmd" --arg commit "$commit" --arg log "$log" --arg start "$(date -u +%FT%TZ)" \
-  '{job:$job, cmd:$cmd, commit:$commit, log:$log, start:$start, state:"running"}' > "$rec"
+jq -n --arg job "$job" --arg cmd "$cmd" --arg commit "$commit" --arg log "$log" --arg usd "$usd" \
+  --arg start "$(date -u +%FT%TZ)" \
+  '{job:$job, cmd:$cmd, commit:$commit, log:$log, max_usd:$usd, start:$start, state:"running"}' > "$rec"
 set +e
 BODY
   printf '%q ' "$@"; echo '2>&1 | tee -a "$log"'
@@ -29,11 +52,14 @@ BODY
 rc=${PIPESTATUS[0]}
 jq --arg end "$(date -u +%FT%TZ)" --argjson rc "$rc" \
   '.end=$end | .exit=$rc | .state=(if $rc==0 then "done" else "failed" end)' "$rec" > "$rec.tmp" && mv "$rec.tmp" "$rec"
-/usr/local/bin/bc-sync >> "$log" 2>&1
 BODY
 } > "$script"
 chown lab:lab "$script"; chmod 0755 "$script"
 runuser -u lab -- tmux new-session -d -s "$job" "bash $script"
-echo "started $job (lab commit $commit)"
+# Root watcher: when the job's tmux session is gone (done, failed, killed), disarm its arm and sync.
+systemd-run --quiet --collect --unit "bearclaw-watch-$job-$ts" /bin/bash -c \
+  "while runuser -u lab -- tmux has-session -t '$job' 2>/dev/null; do sleep 15; done; \
+   /usr/local/bin/bc-disarm '$job'; /usr/local/bin/bc-sync >> '$log' 2>&1"
+echo "started $job (lab commit $commit, budget ${usd:+\$}${usd:-none})"
 echo "log:    $log"
-echo "status: bc-status     attach: sudo -u lab tmux attach -t $job     stop: sudo -u lab tmux kill-session -t $job"
+echo "status: bc-status     attach: sudo -u lab tmux attach -t $job     stop: sudo bc-stop --kill"

@@ -1,0 +1,2 @@
+# /etc/tmpfiles.d/bearclaw.conf: state the gate reads; only root writes it (arm, STOP, keys).
+d /run/bearclaw 0755 root root -

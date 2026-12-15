@@ -4,13 +4,17 @@
 echo "== lab $(git -C /opt/bearclaw/lab rev-parse --short HEAD) ($BC_LAB_REF)  infra $(git -C /opt/bearclaw/repo rev-parse --short HEAD)  region $BC_REGION"
 echo "== jobs"; for f in /data/jobs/*.json; do [ -f "$f" ] && jq -r '"\(.job)\t\(.state)\texit=\(.exit // "-")\t\(.start)\t\(.end // "")\t\(.cmd)"' "$f"; done
 echo "== tmux"; runuser -u lab -- tmux ls 2>/dev/null || echo "(none)"
-echo "== proxy"; curl -fsS http://127.0.0.1:8787/health || echo "DOWN"; echo
-echo "== proxy calls today (UTC) by model: calls, errors, tokens in, tokens out"
+echo "== gate"; curl -fsS http://127.0.0.1:8787/health || echo "DOWN"; echo
+[ -f /run/bearclaw/STOP ] && echo "!! STOP is set since $(cat /run/bearclaw/STOP): every call refused (sudo bc-stop off)"
+echo "== spend (gate ledger, USD at allowlist prices)"
+curl -fsS http://127.0.0.1:8787/spend | jq '{today_usd, daily_cap, total_usd, total_cap, armed, armed_spent, in_flight_reserved}' 2>/dev/null || echo "gate DOWN"
+echo "== gate calls today (UTC) by model: calls, refused/errors, tokens in, tokens out, usd"
 if [ -f /var/log/bearclaw/proxy-usage.jsonl ]; then
-  jq -r --arg d "$(date -u +%F)" 'select((.ts|todate|.[0:10])==$d) | [.model, (if .status==200 then 0 else 1 end), .tokens_in, .tokens_out] | @tsv' \
-    /var/log/bearclaw/proxy-usage.jsonl | awk -F'\t' '{c[$1]++; e[$1]+=$2; i[$1]+=$3; o[$1]+=$4} END {for (m in c) printf "%s\t%d\t%d\t%d\t%d\n", m, c[m], e[m], i[m], o[m]}'
+  jq -r --arg d "$(date -u +%F)" 'select((.ts|todate|.[0:10])==$d) | [.model, (if .status==200 then 0 else 1 end), .tokens_in, .tokens_out, (.usd // 0)] | @tsv' \
+    /var/log/bearclaw/proxy-usage.jsonl | awk -F'\t' '{c[$1]++; e[$1]+=$2; i[$1]+=$3; o[$1]+=$4; u[$1]+=$5} END {for (m in c) printf "%s\t%d\t%d\t%d\t%d\t%.4f\n", m, c[m], e[m], i[m], o[m], u[m]}'
 fi
 echo "== disk"; df -h /data | tail -1
 echo "== last sync"; cat /data/status/last-sync.txt 2>/dev/null || echo never
 echo "== verify"; cat /data/status/verify.json 2>/dev/null || echo "not run"
 echo "== idle stop after ${BC_IDLE_MIN} min without jobs or logins; last activity $(cat /run/bearclaw/last-active 2>/dev/null || echo unknown)"
+echo "== hard stop after ${BC_MAX_UPTIME_H:-48} h up (unless /run/bearclaw/keep-awake); up $(awk '{printf "%.1f h", $1/3600}' /proc/uptime)"

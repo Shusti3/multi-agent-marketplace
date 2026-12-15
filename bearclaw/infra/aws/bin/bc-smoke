@@ -1,22 +1,33 @@
 #!/usr/bin/env bash
-# One tiny real call per model through the proxy (or direct for Gemini/Azure) to prove access.
-#   bc-smoke openai:us.openai.gpt-6-sol anthropic:us.anthropic.claude-sonnet-5-5 openai:qwen.qwen3-32b-v1:0
+# One tiny real call per model through the gate to prove access (models must be in the allowlist).
+#   sudo bc-smoke anthropic:us.anthropic.claude-sonnet-5-5 openai:us.openai.gpt-6-sol gemini:gemini-3.5-flash
+# Arms the gate for $0.05 / 15 minutes (label smoke) unless already armed, and disarms after.
 # Cost: a few hundred tokens per model. Prints status and the first words of each answer.
+[ "$(id -u)" -eq 0 ] || { echo "run as root (sudo bc-smoke ...)"; exit 2; }
 . /usr/local/bin/bc-env
+own_arm=0
+if [ "$(curl -fsS http://127.0.0.1:8787/health | jq -r .armed)" != true ]; then
+  /usr/local/bin/bc-arm 0.05 0.25 smoke >/dev/null && own_arm=1
+fi
 rc=0
 for spec in "$@"; do
   route="${spec%%:*}"; model="${spec#*:}"
   if [ "$route" = anthropic ]; then
-    body=$(jq -n --arg m "$model" '{model:$m, max_tokens:20, messages:[{role:"user", content:"Reply with the word: ready"}]}')
+    body=$(jq -n --arg m "$model" '{model:$m, max_tokens:200, messages:[{role:"user", content:"Reply with the word: ready"}]}')
     resp=$(curl -sS -w '\n%{http_code}' "$BEDROCK_ANTHROPIC_BASE_URL/v1/messages" -H 'content-type: application/json' -d "$body")
     text=$(printf '%s' "$resp" | sed '$d' | jq -r '.content[0].text // .message // .error.message // .' 2>/dev/null)
   else
     body=$(jq -n --arg m "$model" '{model:$m, max_completion_tokens:200, messages:[{role:"user", content:"Reply with the word: ready"}]}')
-    resp=$(curl -sS -w '\n%{http_code}' "$BEDROCK_OPENAI_BASE_URL/chat/completions" -H 'content-type: application/json' -d "$body")
+    case "$route" in
+      gemini) base="$GEMINI_OPENAI_BASE_URL" ;; azure) base="$AZURE_OPENAI_BASE_URL" ;; *) base="$BEDROCK_OPENAI_BASE_URL" ;;
+    esac
+    resp=$(curl -sS -w '\n%{http_code}' "$base/chat/completions" -H 'content-type: application/json' -d "$body")
     text=$(printf '%s' "$resp" | sed '$d' | jq -r '.choices[0].message.content // .message // .error.message // .' 2>/dev/null)
   fi
   code=$(printf '%s' "$resp" | tail -1)
   printf '%-8s %-60s %s  %s\n' "$route" "$model" "$code" "$(printf '%s' "$text" | tr '\n' ' ' | cut -c1-80)"
   [ "$code" = 200 ] || rc=1
 done
+[ $own_arm -eq 1 ] && /usr/local/bin/bc-disarm smoke >/dev/null
+curl -fsS http://127.0.0.1:8787/spend | jq -c '{today_usd, total_usd}'
 exit $rc

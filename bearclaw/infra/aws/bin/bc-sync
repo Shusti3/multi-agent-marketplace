@@ -5,6 +5,7 @@
 set -uo pipefail
 . /etc/bearclaw.env
 B="s3://$BC_BUCKET"; R=(--region "$BC_REGION" --only-show-errors)
+[ -f /var/lib/bearclaw-gate/spend.json ] && cp /var/lib/bearclaw-gate/spend.json /data/status/spend.json
 aws s3 sync /data/runs "$B/runs" "${R[@]}" --exclude '*.sqlite' --exclude '*.sqlite-wal' --exclude '*.sqlite-shm'
 find /data/cache /data/runs -name '*.sqlite' 2>/dev/null | while read -r db; do
   rel="${db#/data/}"; snap="/data/snap/${rel//\//__}"

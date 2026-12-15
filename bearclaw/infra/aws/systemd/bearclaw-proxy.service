@@ -1,16 +1,28 @@
 [Unit]
-Description=BearClaw Bedrock signing proxy (127.0.0.1:8787)
-After=network-online.target
-Wants=network-online.target
+Description=BearClaw model gate (127.0.0.1:8787): allowlist, armed budget, spend caps, Bedrock signing
+After=network-online.target bearclaw-egress.service
+Wants=network-online.target bearclaw-egress.service
 
 [Service]
-User=lab
+User=gate
+Group=gate
 EnvironmentFile=/etc/bearclaw.env
 Environment=BC_PROXY_LOG=/var/log/bearclaw/proxy-usage.jsonl
-ExecStart=/bin/bash -c 'AWS_REGION="$BC_REGION" exec /opt/bearclaw/proxy-venv/bin/python /opt/bearclaw/repo/bearclaw/infra/aws/bedrock_proxy.py'
+Environment=BC_MODELS_FILE=/etc/bearclaw/models.allow.yaml
+Environment=BC_SPEND_STATE=/var/lib/bearclaw-gate/spend.json
+Environment=BC_ARM_FILE=/run/bearclaw/arm.json
+Environment=BC_STOP_FILE=/run/bearclaw/STOP
+# root step: copy provider keys from SSM into /run/bearclaw/gate.env (0400, gate only)
+ExecStartPre=+/usr/local/bin/bc-gate-keys
+ExecStart=/bin/bash -c 'set -a; [ -f /run/bearclaw/gate.env ] && . /run/bearclaw/gate.env; set +a; AWS_REGION="$BC_REGION" exec /opt/bearclaw/proxy-venv/bin/python /opt/bearclaw/gate/bedrock_proxy.py'
 Restart=always
 RestartSec=3
 LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/bearclaw-gate /var/log/bearclaw
+ProtectHome=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Unlock paid model calls for a while, up to a dollar budget (the gate is locked without an arm):
+#   sudo bc-arm <usd> [hours=12] [label=manual]
+# The gate reserves the worst case of every call and refuses calls that would cross this budget,
+# the daily cap or the total cap (models.allow.yaml). The arm lives in /run (tmpfs): a reboot or a
+# stop of the VM disarms. bc-run --max-usd arms and disarms for you.
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "run as root (sudo bc-arm ...)"; exit 2; }
+usd="${1:-}"; hours="${2:-12}"; label="${3:-manual}"
+if ! [[ "$usd" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v u="$usd" 'BEGIN{exit !(u>0)}'; then
+  echo "usage: bc-arm <usd> [hours] [label]"; exit 2
+fi
+if ! [[ "$hours" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v h="$hours" 'BEGIN{exit !(h>0 && h<=72)}'; then
+  echo "hours: 0 < h <= 72"; exit 2
+fi
+[[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "label: letters, digits, . _ - only"; exit 2; }
+arm=/run/bearclaw/arm.json
+if [ -f "$arm" ]; then
+  cur=$(jq -r 'select(.expires > now) | .label' "$arm" 2>/dev/null || true)
+  if [ -n "$cur" ] && [ "$cur" != "$label" ]; then
+    echo "already armed by '$cur' (bc-status shows it). Disarm it first: sudo bc-disarm $cur"; exit 1
+  fi
+fi
+mkdir -p /run/bearclaw
+now=$(date +%s)
+jq -n --arg b "$usd" --argjson e "$(awk -v n="$now" -v h="$hours" 'BEGIN{printf "%d", n+h*3600}')" \
+  --arg l "$label" --argjson a "$now" '{budget_usd:($b|tonumber), expires:$e, label:$l, armed_at:$a}' > "$arm.tmp"
+chmod 0644 "$arm.tmp"; mv "$arm.tmp" "$arm"
+logger -t bearclaw "armed: $usd USD for $hours h ($label)"
+echo "armed: up to \$$usd for ${hours}h (label $label). Disarm: sudo bc-disarm $label"
+curl -fsS http://127.0.0.1:8787/spend | jq '{today_usd, daily_cap, total_usd, total_cap}' 2>/dev/null || echo "gate DOWN: no call can run"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Timer, every 5 min: stop the VM after BC_IDLE_MIN minutes with no bc-run job and no SSM/SSH login.
+# Timer, every 5 min: stop the VM after BC_IDLE_MIN minutes with no bc-run job and no SSM/SSH login,
+# and in any case after BC_MAX_UPTIME_H hours up (a forgotten job cannot keep it running for days).
 # Stopping keeps the disk (results, cache); only the hourly compute charge ends. Start it again from
 # the console or `aws ec2 start-instances`.
 . /etc/bearclaw.env
@@ -11,6 +12,14 @@ pgrep -f ssm-session-worker >/dev/null && busy=1
 [ -n "$(who)" ] && busy=1
 [ -f /run/bearclaw/keep-awake ] && busy=1
 now=$(date +%s)
+up_h=$(awk '{printf "%d", $1/3600}' /proc/uptime)
+if [ "$up_h" -ge "${BC_MAX_UPTIME_H:-48}" ] && [ ! -f /run/bearclaw/keep-awake ]; then
+  logger -t bearclaw "up ${up_h} h >= BC_MAX_UPTIME_H: stopping spend, syncing and stopping the VM"
+  /usr/local/bin/bc-stop --kill || true
+  /usr/local/bin/bc-sync || true
+  shutdown -h now
+  exit 0
+fi
 if [ $busy -eq 1 ] || [ ! -f "$stamp" ]; then date +%s > "$stamp"; exit 0; fi
 idle=$(( (now - $(cat "$stamp")) / 60 ))
 if [ "$idle" -ge "${BC_IDLE_MIN:-90}" ]; then

@@ -12,11 +12,13 @@ Parameters:
     AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
   MonthlyBudgetUSD:
     Type: Number
-    Default: 600
+    Default: 75
     MinValue: 10
     Description: >-
-      Monthly cap on gross AWS spend (credits NOT subtracted). Emails at 50% and 80% actual and 100%
-      forecast; at 100% actual the budget action attaches a Deny-Bedrock policy to the runner.
+      Monthly cap on gross AWS spend (credits NOT subtracted). Emails at $5, $25 and this cap (actual) and
+      at this cap (forecast); at the cap (actual) the budget action attaches a Deny-Bedrock policy to the
+      runner and the operators. Billing data lags by hours: the real-time wall is the model gate on the VM
+      (caps in models.allow.yaml); this budget is the second wall.
   InstanceType:
     Type: String
     Default: t3.large
@@ -43,9 +45,28 @@ Parameters:
     Default: 90
     MinValue: 15
     Description: The VM stops itself after this many minutes with no bc-run job and no login.
+  MaxUptimeHours:
+    Type: Number
+    Default: 48
+    MinValue: 2
+    Description: The VM stops itself after this many hours up, even with a job running (unless keep-awake).
+  AnomalyAlertUSD:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: Cost Anomaly Detection emails when one day's unexpected spend is at least this many USD.
+  ExistingAnomalyMonitorArn:
+    Type: String
+    Default: ""
+    Description: >-
+      Leave empty to create an AWS-services anomaly monitor. If the account already has one (Billing >
+      Cost Anomaly Detection > Monitors), paste its ARN: an account allows only one services monitor.
   AmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Conditions:
+  CreateAnomalyMonitor: !Equals [!Ref ExistingAnomalyMonitorArn, ""]
 
 Resources:
   # ---------- network: one public subnet, no inbound rules, no NAT (no hourly NAT cost) ----------
@@ -133,9 +154,15 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
-              - Sid: InvokeModels
+              - Sid: InvokeModels   # no streaming (the gate refuses it), only models and profiles
                 Effect: Allow
-                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Action: bedrock:InvokeModel
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/*
+                  - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
+              - Sid: NoMarketplaceSubscriptions   # a paid Marketplace model is opened by a human, on purpose
+                Effect: Deny
+                Action: [aws-marketplace:Subscribe, aws-marketplace:Unsubscribe]
                 Resource: "*"
               - Sid: ReadModelCatalog
                 Effect: Allow
@@ -150,10 +177,10 @@ Resources:
                 Effect: Allow
                 Action: [s3:GetObject, s3:PutObject]
                 Resource: !Sub ${ResultsBucket.Arn}/*
-              - Sid: LabParameters
+              - Sid: GateParameters   # provider keys the gate holds; the lab user cannot reach IMDS at all
                 Effect: Allow
                 Action: [ssm:GetParameter, ssm:GetParameters, ssm:GetParametersByPath]
-                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bearclaw/lab/*
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bearclaw/gate/*
               - Sid: DecryptLabParameters
                 Effect: Allow
                 Action: kms:Decrypt
@@ -172,7 +199,7 @@ Resources:
     Type: AWS::EC2::LaunchTemplate
     Properties:
       LaunchTemplateData:
-        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 2, HttpEndpoint: enabled}
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1, HttpEndpoint: enabled}
         BlockDeviceMappings:
           - DeviceName: /dev/xvda
             Ebs: {VolumeSize: !Ref VolumeGiB, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
@@ -213,6 +240,7 @@ Resources:
           BC_LAB_REF=${LabRef}
           BC_INFRA_REF=${InfraRef}
           BC_IDLE_MIN=${IdleStopMinutes}
+          BC_MAX_UPTIME_H=${MaxUptimeHours}
           BC_STACK=${AWS::StackName}
           ENV
           sed -i 's/^ *//' /etc/bearclaw.env
@@ -234,12 +262,37 @@ Resources:
         BudgetLimit: {Amount: !Ref MonthlyBudgetUSD, Unit: USD}
         CostTypes: {IncludeCredit: false, IncludeRefund: false}
       NotificationsWithSubscribers:
-        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50}
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 5,
+                         ThresholdType: ABSOLUTE_VALUE}
           Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
-        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80}
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 25,
+                         ThresholdType: ABSOLUTE_VALUE}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 25,
+                         ThresholdType: ABSOLUTE_VALUE}
           Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
         - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100}
           Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+  SpendAnomalyMonitor:
+    Type: AWS::CE::AnomalyMonitor
+    Condition: CreateAnomalyMonitor
+    Properties:
+      MonitorName: bearclaw-aws-services
+      MonitorType: DIMENSIONAL
+      MonitorDimension: SERVICE
+  SpendAnomalyAlert:
+    Type: AWS::CE::AnomalySubscription
+    Properties:
+      SubscriptionName: bearclaw-daily-anomaly
+      Frequency: DAILY
+      MonitorArnList:
+        - !If [CreateAnomalyMonitor, !GetAtt SpendAnomalyMonitor.MonitorArn, !Ref ExistingAnomalyMonitorArn]
+      Subscribers: [{Type: EMAIL, Address: !Ref AlertEmail}]
+      ThresholdExpression: !Sub >-
+        {"Dimensions": {"Key": "ANOMALY_TOTAL_IMPACT_ABSOLUTE", "MatchOptions": ["GREATER_THAN_OR_EQUAL"],
+        "Values": ["${AnomalyAlertUSD}"]}}
   DenyBedrock:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -323,9 +376,9 @@ Resources:
                 Effect: Allow
                 Action: [s3:ListBucket, s3:GetObject]
                 Resource: [!GetAtt ResultsBucket.Arn, !Sub "${ResultsBucket.Arn}/*"]
-              - Sid: SmokeTestModels
+              - Sid: SeeModelCatalog   # no InvokeModel: every paid call goes through the gate on the VM
                 Effect: Allow
-                Action: [bedrock:InvokeModel, bedrock:ListFoundationModels, bedrock:ListInferenceProfiles]
+                Action: [bedrock:ListFoundationModels, bedrock:ListInferenceProfiles]
                 Resource: "*"
               - Sid: SeeSpend
                 Effect: Allow
