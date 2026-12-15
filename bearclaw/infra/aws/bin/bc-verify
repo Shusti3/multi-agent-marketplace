@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Offline checks, no model calls: proxy tests, then the lab's own verify command.
-# The lab command defaults to tests + selfcheck; override with BC_LAB_VERIFY in /etc/bearclaw.env.
+# The lab command is the lab's own ./verify.sh (tests + known-answer checks, one VERIFY PASS/FAIL line,
+# exit 0 only on pass); before that file existed it was tests + selfcheck. Override with BC_LAB_VERIFY.
 set -uo pipefail
 . /etc/bearclaw.env
 out=/data/status/verify.json; log=/data/logs/verify-$(date -u +%Y%m%dT%H%M%SZ).log
 ( cd /opt/bearclaw/repo/bearclaw/infra/aws && /opt/bearclaw/proxy-venv/bin/python -m pytest -q -p no:cacheprovider tests ) >"$log" 2>&1
 p=$?
-lab_cmd="${BC_LAB_VERIFY:-python -m pytest -q -p no:cacheprovider tests && python -m bcmvp.lab selfcheck}"
+if [ -x /opt/bearclaw/lab/bearclaw/mvp/verify.sh ]; then default_lab="./verify.sh"
+else default_lab="python -m pytest -q -p no:cacheprovider tests && python -m bcmvp.lab selfcheck"; fi
+lab_cmd="${BC_LAB_VERIFY:-$default_lab}"
 runuser -u lab -- bash -c "cd /opt/bearclaw/lab/bearclaw/mvp && . /usr/local/bin/bc-env && $lab_cmd" >>"$log" 2>&1
 l=$?
 jq -n --argjson p $p --argjson l $l --arg at "$(date -u +%FT%TZ)" --arg log "$log" \

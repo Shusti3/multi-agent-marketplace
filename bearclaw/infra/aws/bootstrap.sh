@@ -56,7 +56,7 @@ chown -R lab:lab "$LAB" /data
 log "lab python"
 [ -x /opt/bearclaw/lab-venv/bin/python ] || "$UV" venv -q --python "$PY" /opt/bearclaw/lab-venv
 LOCK=""
-for f in "${BC_LAB_REQUIREMENTS:-}" "$MVP/requirements.lock" "$MVP/requirements.txt" "$MVP/requirements-lock.txt"; do
+for f in "${BC_LAB_REQUIREMENTS:-}" "$MVP/requirements-lab.lock" "$MVP/requirements.lock" "$MVP/requirements.txt" "$MVP/requirements-lock.txt"; do
   [ -n "$f" ] && [ -f "$f" ] && { LOCK="$f"; break; }
 done
 if [ -n "$LOCK" ]; then
