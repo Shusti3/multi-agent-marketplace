@@ -14,6 +14,9 @@ done
 aws s3 sync /data/logs "$B/logs" "${R[@]}"
 aws s3 sync /data/jobs "$B/jobs" "${R[@]}"
 aws s3 sync /data/status "$B/status" "${R[@]}"
+# The lab's run ledger lives in the code tree (bearclaw/mvp/ledger, tracked in git), not under /data.
+L=/opt/bearclaw/lab/bearclaw/mvp/ledger
+[ -d "$L" ] && aws s3 sync "$L" "$B/ledger" "${R[@]}" --exclude '*' --include '*.jsonl'
 [ -f /var/log/bearclaw/proxy-usage.jsonl ] && aws s3 cp /var/log/bearclaw/proxy-usage.jsonl \
   "$B/usage/proxy-usage-$(hostname -s).jsonl" "${R[@]}"
 date -u +%FT%TZ > /data/status/last-sync.txt

@@ -11,6 +11,7 @@
 #   /etc/bearclaw/models.allow.yaml   the gate's allowlist (from the repo: changes go through a PR)
 #   /var/lib/bearclaw-gate      the gate's spend ledger (gate-only: the lab cannot reset it)
 #   /data/{runs,cache,logs,jobs,status}   results; lab/bearclaw/mvp/{runs,cache} are symlinks here
+#   lab/bearclaw/mvp/ledger/*.jsonl   run ledger (in the code tree; bc-sync copies it to s3://<bucket>/ledger/)
 #   /usr/local/bin/bc-*         operator tools (see README.md)
 set -euo pipefail
 . /etc/bearclaw.env
