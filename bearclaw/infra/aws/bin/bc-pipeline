@@ -73,13 +73,18 @@ c() { echo "python -m bcmvp.lab $1 > /data/logs/bc-$2.out 2>&1"; }
 B="$(c 'run configs/vm_manip_b2c_wide.yaml' manip-wide) & $(c 'run configs/vm_manip_b2c_strong.yaml' manip-strong) & \
 $(c 'run configs/vm_frames_b2b_wide.yaml' frames) & $(c 'run configs/vm_dialogue_b2c_wide.yaml' dialogue) & \
 $(c 'sellers configs/vm_sellers.yaml' sellers) &"
-C="$(c 'run configs/vm_terms_b2b_wide.yaml' terms) & $(c 'arena configs/vm_arena.yaml' arena) & \
-$(c 'run configs/vm_interpret_b2c_wide.yaml' interpret) & $(c 'run configs/vm_language_b2c_wide.yaml' language) & \
-$(c 'run configs/vm_dose_b2c_wide.yaml' dose) & $(c 'run configs/vm_pairs_b2c_wide.yaml' pairs) & \
-$(c 'survival configs/vm_survival_wide.yaml' survival) & $(c 'sensor configs/vm_sensor.yaml' sensor) & \
-$(c 'run configs/vm_small_model.yaml' small) & $(c 'sellers configs/vm_sellers_b2b.yaml' sellers-b2b) & \
-$(c 'run configs/vm_copy_b2c_wide.yaml' copy) & $(c 'run configs/vm_probe_b2c.yaml' probe) & \
-$(c 'run configs/vm_dial_b2c.yaml' dial) &"
+# Pulse C waits in a queue, 4 runs at a time, longest first: each model is paced at 90 rpm for all
+# runs together, so more runs at once only lengthen the queue inside the gate (lab timeout 120 s).
+CL=/data/jobs/pulse-c.list
+{ c 'survival configs/vm_survival_wide.yaml' survival; c 'run configs/vm_pairs_b2c_wide.yaml' pairs
+  c 'run configs/vm_language_b2c_wide.yaml' language; c 'run configs/vm_interpret_b2c_wide.yaml' interpret
+  c 'run configs/vm_terms_b2b_wide.yaml' terms; c 'run configs/vm_dose_b2c_wide.yaml' dose
+  c 'sensor configs/vm_sensor.yaml' sensor; c 'run configs/vm_small_model.yaml' small
+  c 'sellers configs/vm_sellers_b2b.yaml' sellers-b2b; c 'arena configs/vm_arena.yaml' arena
+  c 'run configs/vm_copy_b2c_wide.yaml' copy; c 'run configs/vm_probe_b2c.yaml' probe
+  c 'run configs/vm_dial_b2c.yaml' dial; } > "$CL"
+chown lab:lab "$CL"
+C="xargs -P 4 -d '\\n' -I{} bash -c '{}' < $CL &"
 /usr/local/bin/bc-run --max-usd "$arm" --hours 30 pulse-bc bash -c "$B sleep 120; $C wait" >> "$L" 2>&1 \
   || fail "pulse-bc did not start"
 
