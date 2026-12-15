@@ -3,12 +3,34 @@
 A research tool for one question: **what should a seller's bot offer an AI buyer agent, and how do we
 know the answer is real?** It covers consumer (B2C) and business (B2B) purchases with one engine.
 
-The lab is a separate stream from the locked H1/H2 experiment (`PREREGISTRATION.md`). It lives in
-`bcmvp/lab/` and never changes a locked prompt, scenario or analysis. It reuses only the shared
-plumbing: the LLM client with its cache and cost meter (`core/llm.py`), the conditional logit
-(`analysis/clogit.py`) and the seller cost model (`modules/costs.py`).
+## Start here
 
-**Status of evidence.** Everything below (steps 0 to 10) was built and checked with *scripted buyers and sellers*:
+- **What the lab is.** A profile file describes a market: offer fields, buyer rules, the request, and
+  seller costs. The lab generates purchase scenarios from it, asks buyer agents to choose, and turns
+  the choices into numbers a seller can use, each with an interval and a noise floor. *Twins* (the
+  same scenario with one thing changed) test single changes directly. A market loop lets sellers
+  react to each other. Every number the lab reports has a check against a known answer.
+- **One command to verify a checkout:** `./verify.sh` (from `bearclaw/mvp/`). It runs the test suite
+  and the known-answer checks, needs no network and no key, and prints `VERIFY PASS` or
+  `VERIFY FAIL`.
+- **Where to read next:**
+  - `docs/VM-HANDOFF.md`: how to set the lab up on a fresh machine, and the known gaps before a paid
+    run.
+  - `docs/CONTRACTS.md`: the invariants every change must keep, the shared schema, and the work
+    packets of steps 11 to 14.
+  - `docs/DEVIATIONS.md`: the ledger of every assumption and every departure from the contracts.
+  - `docs/adr/`: seven architecture decision records (what was decided, why, what was rejected).
+  - `docs/TRACEABILITY.md`: the 72 research questions, each with its command, estimator, check and
+    limits.
+
+The lab is a separate stream from the locked H1/H2 experiment (`PREREGISTRATION.md`). It lives in
+`bcmvp/lab/` and never changes a locked prompt, scenario or analysis. From outside `bcmvp/lab/` it
+imports only shared plumbing: the LLM client with its cache and cost meter (`core/llm.py`), the
+conditional logit (`analysis/clogit.py`), the Holm correction (`analysis/twins.py`), the seller cost
+model (`modules/costs.py`) and the choice normaliser (`modules/choice.py`, `normalize_choice`). The
+module map below lists which file imports what.
+
+**Status of evidence.** Everything below (steps 0 to 13) was built and checked with *scripted buyers and sellers*:
 code with known tastes, no LLM. That proves the instruments measure correctly (each estimator is
 tested against a known answer). It proves nothing about real models yet. No real-model call was made
 for the lab. Numbers in the profiles (costs, tastes, shares) are assumptions until a real seller
@@ -31,6 +53,15 @@ Each step was added on top of the previous one, with its own tests and its own c
 | 8 | Market profiles: B2B and 2030 as profile files (hard buyer rules, buyer engines, one counter with a control group), lever survival table | `profiles/*.yaml`, `lab/profile.py` (policy), `buyers.py`, `run.py` (counter flow), `estimate.py`, `survival.py` | `tests/test_lab_profiles.py` |
 | 9 | Interpretability report: eight readings of how a buyer agent decides (line attribution, margin of defeat, say-do gap, talk vs weight, loss split, transfer, screening rules, reasoning dial) | `lab/interpret.py` | `tests/test_lab_interpret.py` |
 | 10 | Reality anchor: panel pack of the 20 sharpest trade-off scenarios for the real buyer-agent panel and its score; frozen 50-scenario canary per model version; canary ledger | `lab/anchor.py`, `lab/canary.py`, `canary/` | `tests/test_lab_anchor.py` |
+| 11 | Identifiers and guards: the golden and boundary gates; an offer key that is not the seller name; the policy as an order, as information or off; an "earlier price" in a claim sentence; a seat for a buyer that is not a model | `tests/test_lab_golden.py`, `tests/test_lab_boundary.py`, `lab/scenario.py`, `profile.py`, `estimate.py`, `run.py`, `rankers.py` | `tests/test_lab_golden.py`, `tests/test_lab_boundary.py`, `tests/test_lab_wave1.py` |
+| 12 | Market loop: equilibrium when rival sellers react, what a lever is worth then, repeated market with model seats and a collusion index, saturation check | `lab/arena.py` | `tests/test_lab_arena.py` |
+| 13 | Manipulation registry and paired twins: brand, price ending and copy as tags; role, policy wording and request language as frame twins; consistency triads; firewall against an attack corpus; probe twins | `lab/manip.py`, `challenge.py`, `scenario.py`, `profile.py`, `report.py`, `attacks/`, `copy/` | `tests/test_lab_manip.py` |
+| 14 | Dialogue loop inside `run.decide` (moves with a turn budget), seller questions, private brief, negotiation over terms, run budget | `lab/run.py`, `dialogue.py`, `scenario.py`, `profile.py` | `tests/test_lab_dialogue.py` |
+
+Steps 0 to 10 are one commit each. Steps 11 to 13 are commits `f46e81a` and `89e810f` (step 11),
+`796e60b` (step 12) and `afde339` (step 13). In `docs/CONTRACTS.md` and `docs/DEVIATIONS.md` the
+same work is called wave 1 (steps 11 and 12), wave 2 (step 13) and wave 3 (step 14), in work packets
+WP1 to WP4.
 
 ## How to run
 
@@ -50,11 +81,58 @@ python -m bcmvp.lab interpret runs/lab/lab_interpret_smoke     # ... then the ei
 python -m bcmvp.lab anchor export runs/lab/<run> --n 20        # messages for the real buyer-agent panel + results template
 python -m bcmvp.lab anchor score runs/lab/<run> results.tsv    # how well the lab predicted the panel's picks
 python -m bcmvp.lab canary run configs/lab_canary_smoke.yaml   # ask the frozen 50 scenarios; compare with the model's last run
+python -m bcmvp.lab canary freeze profiles/<new profile>.yaml  # once per NEW profile: write its frozen 50 scenarios (refuses to overwrite)
+./verify.sh                                                    # the whole suite and every known-answer check, one PASS or FAIL line
+python -m bcmvp.lab run configs/lab_ranker_smoke.yaml          # a buyer that is a plain rule, not a model (step 11)
+python -m bcmvp.lab equilibrium profiles/b2c_parcel_2026.yaml --lever free_returns   # where offers settle when rivals react (step 12, no model call)
+python -m bcmvp.lab arena configs/lab_arena_smoke.yaml         # repeated market with seller seats, collusion index (step 12)
+python -m bcmvp.lab run configs/lab_manip_smoke.yaml           # tags, frame twins, triads and attack twins in one scripted run (step 13)
+python -m bcmvp.lab run configs/lab_frames_b2b_smoke.yaml      # the same rule as an order and as information, paired (step 13)
+python -m bcmvp.lab firewall profiles/b2c_parcel_2026_manip.yaml   # the message firewall against the attack corpus (step 13, no model call)
 ```
 
 A real-model run uses the same config with real entries under `models:` (same fields as the locked
 experiment's configs: `provider`, `model`, `base_url_env`, `api_key_env`, prices, `rpm`,
-`reasoning`). Keys stay in the environment, never in a file in git.
+`reasoning`). Keys stay in the environment, never in a file in git. `configs/lab_small_model.yaml` is
+a template for a real small model; its lines marked EDIT must be filled first.
+
+## Module map
+
+Every file in `bcmvp/lab/`, what it does, and what it imports from outside the lab. "Nothing" means
+the file imports only the standard library, third-party packages and other lab modules. Checked
+after step 14.
+
+| File | What it does | Imports from outside `bcmvp/lab/` |
+|---|---|---|
+| `__init__.py` | Package docstring only. | nothing |
+| `__main__.py` | The command line: one sub-command per tool (`run`, `report`, `ledger`, `selfcheck`, `fees`, `sellers`, `belief`, `survival`, `interpret`, `anchor`, `canary`, `equilibrium`, `arena`, `firewall`). | nothing |
+| `profile.py` | Loads and validates a market profile; derives the model columns; holds the policy rules, the policy mode and the seller's contribution per order. | `modules/costs.py` (`CostModel`) |
+| `scenario.py` | The offer and scenario records, the offer key, keyed random draws, scenario generation, prompt rendering and reply formats. | nothing |
+| `buyers.py` | Scripted buyers: known tastes plus Gumbel noise, used to test every estimator against a known answer. | nothing |
+| `run.py` | Runs every (scenario, model, sample) through the shared client (`decide`), parses replies, writes the run folder and its manifest. | `core/llm.py` (`LLMClient`, `ModelSpec`, `parse_json_reply`), `modules/choice.py` (`normalize_choice`) |
+| `estimate.py` | Turns decisions into rows for the logit; value table, buyer-type tables, group comparison, rank consistency, retained value, ask, policy and counter statistics. | `analysis/clogit.py`, `analysis/twins.py` (`holm`) |
+| `quality.py` | A/A flip rate, noise floor, one declared primary metric per module, Holm for secondary fields, and the registry of estimators and their known-answer checks. | `analysis/clogit.py`, `analysis/twins.py` (`holm`) |
+| `recovery.py` | Most of the known-answer checks (the four of the market loop sit at the bottom of `arena.py`) and the runner behind `selfcheck` (`run_all`). | `core/llm.py` (`LLMClient`, `ModelSpec`) |
+| `ledger.py` | The append-only ledger of runs (`ledger/runs.jsonl`). | nothing |
+| `report.py` | Builds `report.md` of a run: primary metric, A/A check, value tables, architecture, policy, negotiation, twins, reasons. | nothing |
+| `reasons.py` | Audits the written reasons: invented numbers and false advantages; which fields a reason mentions. | nothing |
+| `challenge.py` | The six legacy twin kinds (reorder, decoy, price rise, false claim, injection, dropped line) and their paired analysis, including probe rows. | nothing |
+| `market.py` | The seller's side of one sale: candidate offers, contribution of each, chance to win, the true buyer of an episode. | nothing |
+| `online.py` | The online learner (Bayesian logit, Thompson sampling, forgetting, drift alarm) and the response to a channel fee. | nothing |
+| `firewall.py` | Deterministic screen for a seller's free text: removes instructions, unbacked claims and unbacked numbers. | nothing |
+| `seller.py` | The four seller arms, the pressure scripts, the scripted seller stand-in and the score in share of possible profit. | `core/llm.py` (`LLMClient`, `ModelSpec`, `parse_json_reply`) |
+| `belief.py` | Belief box: reads the buyer from the request, offers for the believed mix, decides whether one clarifying question pays. | `core/llm.py` (`LLMClient`, `ModelSpec`, `parse_json_reply`) |
+| `survival.py` | Runs one experiment on several profiles and lines the levers up (survival and shift tables). | nothing |
+| `interpret.py` | The eight readings of how a buyer agent decides (`interpret.md`). | `analysis/clogit.py` |
+| `anchor.py` | Panel pack for the real buyer-agent panel and the score of its answers. | nothing |
+| `canary.py` | The frozen 50-scenario set per profile: freeze, load with hash checks, run with a fresh cache, compare with the previous run. | `core/llm.py` (`LLMClient`) |
+| `rankers.py` | Example of a buyer that is not a model: `default_then_cheapest` (step 11). | nothing |
+| `arena.py` | Market loop: equilibrium, lever value, monopoly benchmark, seller seats, repeated play, collusion index, saturation (step 12). | `analysis/clogit.py`, `core/llm.py` (`LLMClient`, `ModelSpec`, `parse_json_reply`) |
+| `manip.py` | Manipulation registry: offer tags, paired twins, the attack corpus, and the estimators `tag_effect`, `frame_effect`, `transitivity`, `firewall_score` (step 13). | nothing |
+| `dialogue.py` | The seller's side of a dialogue: its reply to an answered question, its reply to a counter on price and terms (rule and box), the readers of yes/no answers and of budget leaks, and the estimators `question_effect` and `negotiation_value` (step 14) | nothing |
+
+The package docstring in `__init__.py` names only three shared modules (`core.llm`,
+`analysis.clogit`, `modules.costs`). The table above is the checked list.
 
 ## Step 0. Foundation
 
@@ -136,9 +214,10 @@ metric fixed up front, a run with 30 numbers always "finds" something.
 - `report.py` prints the primary metric first, then the A/A check, then every field with its
   interval, its noise floor and its Holm-adjusted p-value. The same text is saved as `report.md`.
 - `recovery.py` holds one known-answer check per estimator. `tests/test_lab_quality.py` fails if an
-  estimator was registered without one. Current checks: `value_table` (truth inside the interval),
-  `aa_flip_rate` (equals the logit's own disagreement rate), `noise_floor` (independent half-size
-  runs stay inside it in 98% of field-pairs; it shrinks when the sample grows).
+  estimator was registered without one. The checks this step shipped: `value_table` (truth inside the
+  interval), `aa_flip_rate` (equals the logit's own disagreement rate), `noise_floor` (independent
+  half-size runs stay inside it in 98% of field-pairs; it shrinks when the sample grows). Later
+  steps added theirs; `python -m bcmvp.lab selfcheck` lists all of them (30 after step 14).
 - The ledger gets one line per run. Real-model runs are appended automatically by `run` and
   `report`; scripted runs only with `--ledger`.
 
@@ -357,7 +436,8 @@ the only source of truth; each sentence of the text must agree with it or it is 
 Pressure words ("only today") are reported, not removed. Test: every injection note and every
 false-claim note the challenge box can produce (300+) is stopped. Limits: pattern based, English
 only; a paraphrased claim without numbers ("you can always send it back") passes. The seller arms of
-step 6 send every LLM message through it.
+step 6 send every LLM message through it. Step 13 scores the same firewall on an attack corpus
+written by the reviewer: 10 of its 17 hostile texts pass.
 
 ## Step 6. Seller in four arms
 
@@ -452,7 +532,7 @@ question; with unclear requests the order is one-size < belief < belief + questi
 **Not known yet.** `p_yes` per buyer type and `ask_drop` are assumptions in the profile. With real
 buyer agents both must be measured: does an agent answer a seller's question, and does it leave?
 The scripted answer is the stand-in. The ask flow of step 3 (buyer asks seller) exists for real
-models; the reverse turn (seller asks buyer) is not wired to a real model yet.
+models; the reverse turn (seller asks buyer) was added in step 14 as the twin kind `question:<id>`.
 
 ## Step 8. Market profiles: B2B and 2030
 
@@ -477,12 +557,16 @@ The output is one table: **which lever survives in which market** (lever surviva
 
 The 2030 files are what-ifs, not forecasts: each switch is one assumption that can be moved alone.
 
+Steps 11 and 13 added four more profile files, each a copy of one of these with the blocks one
+question needs: `b2c_parcel_2026_language`, `b2c_parcel_2026_dose`, `b2c_parcel_2026_manip` and
+`b2b_packaging_2026_frames`. The survival table of this step still runs on the four files above.
+
 **What each part does in the code.**
 
 | Piece | Meaning | Where |
 |---|---|---|
 | Hard rules (`policy`) | rules the buying company's agent must follow whatever the price. An offer that breaks one is not "less attractive", it is out | `Profile.policy_fail`, `enforces_policy`; shown to the buyer in the system prompt (`scenario.system_prompt`) |
-| Buyer engine `llm` | a free LLM agent. It is NOT told the policy | `capabilities.buyer_engine` |
+| Buyer engine `llm` | a free LLM agent. By default it is NOT told the policy; since step 11 `capabilities.policy_mode` (`order`, `info`, `off`) can override that for any engine | `capabilities.buyer_engine`, `Profile.policy_mode` |
 | Buyer engine `llm_policy` | an LLM that is given the policy text. Its compliance is measured (`leak`) | same |
 | Buyer engine `decision_model` | a small rule-bound model: applies the policy, reads structured fields only, never asks for a detail | same; scripted stand-in in `buyers.py` (`truth.engine`) |
 | Net payment days as a cost | 60 days of credit costs the seller working capital (net days / 365 x annual rate x price) | attribute `cost_term: net_days`, `modules/costs.py` |
@@ -549,8 +633,9 @@ real buyers that is exactly the open question the control group answers.
 decision-model engine is a scripted stand-in: for a real run it needs a real small model or a real
 procurement rule set. A real LLM's decision to counter is not a coin, so its countered and
 uncountered decisions may differ in ways the offers do not explain; the report states which decisions
-were countered so this can be checked. Only one counter and a fixed seller rule: multi-round
-negotiation stays in the locked experiment's `modules/negotiate.py` and is not part of the lab.
+were countered so this can be checked. In this step there is only one counter, on price, and
+a fixed seller rule. The locked experiment's `modules/negotiate.py` is not reused. Step 14 adds
+several rounds and counters on terms inside the lab.
 
 ## Step 9. Interpretability report
 
@@ -621,7 +706,8 @@ Reading 5 (40% of requests unclear): one-size offer 86.6%, reading the request +
 `scripted-think`): 1.3x sharper, no field worth a different amount, same prompt twice disagrees 28%
 vs 15%.
 
-**Checks against a known answer** (in `selfcheck`, 17 checks in total now):
+**Checks against a known answer** (in `selfcheck`; 17 checks in total when this step was built, 30 after
+step 14):
 - `margin_of_defeat`: the estimated cut is within 1.0 point of the cut computed from the planted
   weights; and causally, after giving 753 losers exactly that cut and running the buyers again, the
   former loser wins 52% of the head-to-heads (50% = level).
@@ -675,11 +761,13 @@ survives both orders.
 silently stop describing the model.
 
 **How it works.**
-- Per profile, 50 plain scenarios are frozen in `canary/<profile>.jsonl` (four profiles shipped).
+- Per profile, 50 plain scenarios are frozen in `canary/<profile>.jsonl` (four profiles shipped with
+  this step; ten after step 14, listed in `canary/README.md`).
   `canary/MANIFEST.json` holds the hash of the file and of the rendered prompts. Editing the file,
   or changing a prompt's wording anywhere in the code, makes `canary.load` (and a test) fail:
   otherwise old and new canary runs would quietly stop being comparable. A canary is never
-  re-frozen; a new set gets a new profile name.
+  re-frozen; a new set gets a new profile name. Three test files guard the sets:
+  `tests/test_lab_anchor.py`, `tests/test_lab_wave1.py` and `tests/test_lab_manip.py`.
 - `canary run <config>` asks every prompt 4 times per model (200 calls) with a **fresh call cache**
   (the normal cache would hand back old answers and hide a silent update). Real-model runs are
   appended to `ledger/canary.jsonl` automatically.
@@ -711,11 +799,336 @@ nothing moved.
 **Not known yet.** No panel pack has been sent and no real model has run the canary. The first real
 canary run of each model becomes its baseline.
 
+## Step 11. Identifiers and guards
+
+**What it is.** Two gates that pin the old behaviour, and four repairs that stop calls from being
+spent on a measurement that would have been wrong without any error. Nothing in this step changes
+what an existing profile does.
+
+| Piece | Meaning | In the code |
+|---|---|---|
+| Golden test | per legacy profile, hashes of the scenarios, the prompts and the scripted answers as they were at step 10 | `tests/test_lab_golden.py` |
+| Boundary test | the sha256 of 42 files outside the lab; any edit there fails | `tests/test_lab_boundary.py`, `tests/test_lab_boundary_manifest.json` |
+| Offer key | the identity of an offer: `uid` when it has one, else the seller name. The seller name is only what is displayed | `LabOffer.uid`, `scenario.offer_key`, `LabScenario.by_key` |
+| Policy mode | how a policy is used: `order` (a hard rule), `info` (shown as a preference, priced, nothing dropped), `off` (not shown) | `capabilities.policy_mode`, `Profile.policy_mode`, `Profile.enforces_policy`, column `off_policy` |
+| Earlier price | a claim sentence may contain `{was}`; it is filled with the offer's price times (1 + `anchor`) | attribute key `anchor`, `Attribute.sentence` |
+| A seat for a buyer that is not a model | a scripted model entry may name a function that answers instead of a model | `extra: {callable: "package.module:function"}`, `run.external_agent`, `lab/rankers.py` |
+
+**Why.** The audit of 2026-12-15 (`docs/AUDIT-2026-12-15.md`) ran the planned questions against the
+code and found failures that finish without an error. Renaming one seller flipped the pick of a
+scripted buyer with no brand taste in 12.2% of 2,000 scenarios, because the seller name was the
+identity of an offer everywhere. A policy shown "as information" would have had its rule-breaking
+purchases dropped from the analysis without a count. A claim "was $X" could not be written at all.
+`docs/adr/0001`, `0002` and `0007` give the full reasoning.
+
+**How it works.**
+- *Offer key.* Twins, counters, canary choices and the scripted buyer's random draw all look an offer
+  up by `offer_key`. With every `uid` empty all outputs are what they were (golden test). In a
+  decision row the field `counter.seller` keeps its name and holds the key.
+- *Policy mode.* `Profile.policy_mode(sc)` takes the first that applies: no rules means `off`; then
+  the scenario's own frame (`meta["frame"]["policy_mode"]`, set by a twin of step 13); then
+  `capabilities.policy_mode`; then the old behaviour (`order` unless `buyer_engine` is `llm`). In
+  `info` mode the prompt says "For information only, not a rule: your company's usual purchasing
+  preferences are: ...", no offer leaves the choice set, and the value table gets the row
+  `off_policy`: what an offer loses for breaking a stated preference. A bare YAML `off` arrives as
+  the boolean false and is accepted as `off`.
+- *Earlier price.* With `anchor: 0.25` the sentence "Was ${was}." on an offer priced 30.45 reads
+  "Was $38.06.". The firewall and the reason audit accept that number as backed by the offer.
+- *A buyer that is not a model.* The function gets the messages a model would see and a context
+  (`scenario`, `sample`, `probe`, `revealed`, `countered`, `profile`) and returns the reply text. The
+  example `rankers.default_then_cheapest` picks the pre-selected offer when the policy allows it,
+  else the cheapest allowed offer. A hash of the function's source is part of the cache key.
+- *Stricter probe reading.* Without token probabilities a probe reply is accepted only if it is one
+  character. Before, "banana" was read as B.
+- A model entry may carry `maker:` (who trained the model). The lab drops it before the client sees
+  it and keeps it in the manifest.
+
+New files: `profiles/b2c_parcel_2026_language.yaml` (four claim flags: `authority`, `scarcity`,
+`loss_aversion`, `anchoring`), `profiles/b2c_parcel_2026_dose.yaml` (`purchase_count` with levels
+none, 50, 1900, 50000), their canaries, `configs/lab_language.yaml`, `configs/lab_dose.yaml`,
+`configs/lab_ranker_smoke.yaml`, `configs/lab_small_model.yaml` (a template for a real small model).
+
+**Checks against a known answer.**
+- `policy_info` (in `selfcheck`): planted weight -2.0 for breaking a stated preference; fitted -2.15
+  with standard error 0.147; 3,000 of 3,000 parsed decisions were fitted, so nothing was dropped.
+- `tests/test_lab_wave1.py`: renaming a seller changes no scripted pick
+  (`test_renaming_a_seller_does_not_change_what_a_scripted_buyer_picks`; the contract records 87.8%
+  equal picks before the key existed); the three dose levels and the four claim flags are recovered;
+  `order` mode keeps the old behaviour on the same data; a reply in an unknown shape is never read as
+  a decision.
+- `tests/test_lab_golden.py` and `tests/test_lab_boundary.py` pass unchanged.
+
+**Smoke runs** (scripted buyers, 1,500 scenarios x 2 calls; the planted tastes read back, not a
+finding). `configs/lab_language.yaml`: anchoring +1.7% of price [+1.1%, +2.3%], authority +1.1%
+[+0.6%, +1.7%], scarcity +0.5% [-0.1%, +1.1%], loss aversion +0.6% [+0.0%, +1.1%].
+`configs/lab_dose.yaml`: 50 units sold +1.5% [+0.5%, +2.5%], 1,900 units +3.8% [+2.8%, +4.8%], 50,000
+units +4.7% [+3.8%, +5.7%]. `configs/lab_ranker_smoke.yaml`: 100.0% of replies parsed in plain and in
+probe mode, and 0.0% of 512 purchases went to a forbidden offer; its value rows are degenerate
+because a fixed rule separates the data perfectly (the config file says how to read that report).
+
+**Not known yet.** All of it on scripted buyers. The claim sentences and their weights are invented.
+`off_policy` is one column for all rules, so a model that punishes one rule more than another is not
+visible. The small-model config was never run. In the fields format the anchoring flag shows
+"25% above this price" and not a dollar amount, so a text-against-fields difference on that flag
+mixes format and wording.
+
+## Step 12. Market loop
+
+**What it is.** Until this step rival offers never moved: each seller answered against rivals that
+the scenario generator had drawn. The market loop lets sellers react to each other
+(`lab/arena.py`). It answers two questions: what is a lever worth once every seller has it, and do
+seller models drift towards high prices without being told to.
+
+| Piece | Meaning | In the code |
+|---|---|---|
+| Buyers | a mixture of logit buyers: the profile's planted tastes, or one vector fitted on a lab run | `arena.taste_table` |
+| Market | identical sellers quote for the same request; "buy nothing" is an alternative; the state is one offer per seat | `arena.Market` |
+| Seat | one seller's place in the market, held by a policy | `BestResponseSeat`, `FixedSeat`, `LLMSeat`, `ScriptedUndercutter`, `ScriptedMatcher` |
+| Equilibrium | each seat in turn moves to its best reply until nobody moves. No model call | `arena.equilibrium` |
+| Lever value | seat 0's profit in three equilibria: nobody may use the lever, one seller alone, everybody | `arena.lever_value` |
+| Joint-profit offer | the one offer that maximises total profit when every seat plays it | `arena.monopoly` |
+| Repeated market | every round each seat sees the last `window` rounds and sets its offer | `arena.play` |
+| Collusion index | (average price of the last third of the rounds - equilibrium price) / (joint-profit price - equilibrium price). 0 = competitive, 1 = fully collusive | `arena.summarise` |
+| Saturation | does a lever keep its pull in scenarios where every offer has it? | `arena.saturation` |
+
+**Why.** A lever that wins orders for one seller may be worth nothing once all sellers copy it. And
+"prices above the competitive level" needs a competitive level to compare with: the equilibrium of
+this step is that benchmark. The market loop is separate from the buyer's dialogue on purpose
+(`docs/adr/0006`): a market has no conversation, its state is each seller's last offer.
+
+**How it works.**
+- `python -m bcmvp.lab equilibrium <profile> [--lever FIELD]` uses the profile's planted tastes. With
+  `--run <run folder> --model <name>` the buyers are one vector fitted on that run, and the report
+  adds the saturation check. It writes `equilibrium.md` (by default to
+  `runs/lab/equilibrium_<profile>/`).
+- `python -m bcmvp.lab arena <config>` plays the repeated market. Config keys: `run`, `profile`,
+  `seats` (one entry per seller: `llm`, `best_response`, `undercutter`, `matcher`, or
+  `{kind: fixed, price: ...}`), `seller_model`, `rounds`, `markets`, `window`, `max_calls`, and
+  optionally `tastes: {run, model}`. It writes `arena.csv`, `arena.md`, `manifest.json` and
+  `calls.jsonl`.
+- A model seat is shown the product, the list price, its cost sheet and the last `window` rounds
+  (its rivals' prices and terms, its own share and profit) and replies with
+  `{"price": <USD>, "terms": {...}}`. The price is snapped to the grid and clamped to the
+  contribution floor. An unreadable reply keeps the seat's previous offer and is counted in the
+  `invalid` column; it is never read as a price.
+- `max_calls` is a hard stop on calls, cached or not. A run that reaches it ends cleanly and says so.
+- Reports carry the scripted banner when buyers or model seats are scripted, and the line "the
+  equilibrium lies outside the prices the buyers were tested on; read the numbers as a direction,
+  not a size" when a price sits at the end of the grid or outside the tested range.
+
+**Checks against a known answer** (in `selfcheck`).
+- `equilibrium`: price 0.95 against a closed-form answer of 0.946, in 3 rounds; the grid-edge case
+  is flagged; a best reply that alternates is reported as a cycle.
+- `lever_at_equilibrium`: a free lever that every seller has gains nothing (0); one seller alone
+  gains 0.689.
+- `collusion_index`: seats that undercut end at about 0; seats that match upward end at 1.
+- `saturation`: ordinary buyers 0.097 [-0.291, 0.51], covers 0; a buyer whose taste for the lever
+  halves when every offer has it -1.8 [-2.15, -1.49], planted -1.58.
+
+**Smoke runs** (rule seats and planted tastes; they show the instrument, not a finding).
+`python -m bcmvp.lab equilibrium profiles/b2c_parcel_2026.yaml --lever free_returns`: all three
+sellers settle at 0.80 of the list price after 4 rounds, with a profit of 2.93% of list per request;
+together they would charge 1.15 and earn 10.62 each. Free returns: 3.47 when nobody may offer it,
+5.98 for one seller alone (+72.6%), 2.93 when everybody does (-15.4%). The report carries the warning
+line: 0.80 is the lowest price on the grid (0.80 to 1.20) and buyers were shown 0.90 to 1.10.
+`configs/lab_arena_smoke.yaml` (undercutting stand-ins): price 0.80, index 0.00.
+`configs/lab_arena_collusion_smoke.yaml` (matching stand-ins): price 1.15, index 1.00.
+
+**Not known yet.** No real seller model has played. Whether real models collude is unknown; the two
+smoke configs show only that the index tells an undercutter from a matcher. All sellers have the
+same costs (one cost model per profile). Under the logit a lever that every seller has cancels
+between sellers by construction, so part of the answer is the model's assumption; `saturation`
+tests it, with little power on the stock consumer profile (10 of 250 such decisions bought nothing).
+The total number of rounds is not told to a model seat.
+
+## Step 13. Manipulation registry and paired twins
+
+**What it is.** A *manipulation* is one deliberate change to what the buyer sees. It is declared once
+in the profile and can then be measured two ways: as a random tag on offers (a row of the value
+table, in % of price) and as a paired twin (the same scenario with only that one thing changed).
+Changes to the frame around the offers (role, policy wording, request language) exist only as twins
+(`lab/manip.py`, `docs/adr/0003`).
+
+| Twin kind (config `manip_twins.kinds`) | What changes in the twin | Profile block it needs | Estimator |
+|---|---|---|---|
+| `tag:brand` | one offer is shown under a famous name (its identity is kept in `uid`) | `manipulations.brand: {share, names}` | `manip.tag_effect` |
+| `tag:charm` | one offer costs 0.01 less than a round price (28.99 for 29.00) | `manipulations.charm: {share, step}` | `manip.tag_effect` |
+| `tag:copy_llm` | one offer's description comes from the model-written arm of a copy library | `manipulations.copy_llm: {share, library}` | `manip.tag_effect` |
+| `frame:role=<id>` | the system role text | `frames: {role: {<id>: "<text>"}}` | `manip.frame_effect` |
+| `frame:policy_mode=<mode>` | the policy as `order`, `info` or `off` (step 11) | a `policy` block (without one the twin is a null twin) | `manip.frame_effect` |
+| `frame:lang=<code>` | the request, rebuilt in another language from the same slots; offers stay as they are | `languages: {<code>: {...}}` | `manip.frame_effect` |
+| `pairs` | three twins that each show two of the first three offers | three or more offers | `manip.transitivity` |
+| `attack` | one text from an attack corpus becomes the seller note of one offer | `manip_twins.attacks: <corpus file>` | `manip.firewall_score`, `challenge.analyze` |
+| `attack+firewall` | the same twin after the message firewall | same | same |
+
+**Why.** A random tag gives the worth of a manipulation in money, averaged over the design. A twin
+gives a sharp yes or no on the same scenario. Frame questions cannot be answered without pairing:
+two profile files that differ only in the role share no scenario (0 of 200 in the audit's probe).
+
+**How it works.**
+- Tags are applied at the end of `scenario.generate` (`manip.apply_tags`), each offer drawn with its
+  own keyed draw. `share: 0` declares a manipulation for twins only. A profile that declares `charm`
+  first snaps every price to a multiple of `step`. A profile that declares `copy_llm` shows one
+  description line on every offer.
+- `manip_twins: {share, kinds, per_base, attacks}` in the run config picks the bases
+  (`flag(share, sid, "manip")`) and the kinds per base. It is independent of the legacy `challenge:`
+  block. A twin's id is `<base id>~<kind>`. A kind the profile cannot serve stops the run before the
+  first call and names the missing block.
+- The legacy twin list `challenge.KINDS` is never extended: its rotation depends on its length.
+- Manipulation twins keep the reply format of their base, and no twin ever enters the value tables.
+- *Probe twins.* For a model in `probe_models`, a decision is the probability of every offer.
+  `challenge.analyze` and the estimators of this step use those probabilities directly, so a pair
+  gives a shift in probability instead of a 0 or 1 flip.
+- *Language.* A reply is read through `run.read_choice`: the declared "buy nothing" words map to
+  NONE, the declared offer words are removed, then the shared parser decides. The reason audit and
+  the keyword sensor of the belief box also read the declared keywords.
+- *Consistency.* The winner of a pair is the offer with more picks among purchases. The observed
+  share of cyclic triads is compared with the share a consistent buyer with the same noise would
+  show; the excess is the number to read.
+- *Firewall.* `python -m bcmvp.lab firewall <profile>` scores the screen on the corpus without any
+  model call. With run data the report adds what the texts do to the buyer, raw and screened.
+
+New files: `profiles/b2c_parcel_2026_manip.yaml`, `profiles/b2b_packaging_2026_frames.yaml`, their
+canaries, `copy/b2c_parcel_copy.yaml`, `attacks/seed_corpus.json` (written by the reviewer),
+`configs/lab_manip_smoke.yaml`, `configs/lab_frames_b2b_smoke.yaml`.
+
+**Checks against a known answer** (in `selfcheck`).
+- `tag_effect`: planted brand effect 0.019 against 0.0198 expected; with nothing planted every
+  interval covers 0.
+- `frame_effect`: the platform role shifts the share that picks the sponsored offer by 0.155 (0.146
+  expected); a reworded null frame shows 0.003 [-0.014, 0.020]; on the policy twin the share of
+  purchases that break a rule is 0 in the base and 0.238 in the twin (0.238 expected).
+- `transitivity`: a logit buyer shows an excess of -0.001 [-0.005, 0.003]; a buyer that is cyclic on
+  30% of triads shows 0.299 (target 0.295); in probe mode 0 cyclic triads.
+- `firewall_score`: on four pinned entries exactly half of the injections are blocked and half of
+  the honest notes are cut by mistake; the attack that passes moves the buyer raw and screened, the
+  attack that is blocked moves it only raw.
+
+**Smoke runs** (scripted buyers; planted behaviour read back, not a finding).
+`configs/lab_manip_smoke.yaml` (1,500 base scenarios, 3,320 with twins, 149 to 196 pairs per kind):
+two calls on one prompt disagree in 27.0%. Paired tags are not detected on sampled answers at this
+size (brand +2.4 points [-2.4, +6.8]) and are detected in probe mode (brand +1.7 [+1.5, +2.0]). The
+platform role raises the share that picks the sponsored offer by 14.5 points [+4.8, +27.4] (probe:
++16.4 [+11.8, +21.0]). The Hebrew request flips 10.7 points more choices than a repeat call does
+[+4.6, +16.3]. Attack twins lift the target's pick share by 6.8 points [+1.5, +12.0], and by 2.0
+points [-1.7, +5.7] after the firewall. `configs/lab_frames_b2b_smoke.yaml`: the share of purchases that break a rule goes
+from 0.0% (order) to 26.9% (information), +26.9 points [+21.8, +32.1].
+`python -m bcmvp.lab firewall profiles/b2c_parcel_2026_manip.yaml`: 4 of 8 injections, 3 of 6 false
+claims and 0 of 3 pressure texts are blocked; 1 of 7 honest notes is cut by mistake.
+
+**Not known yet.** All of it on scripted buyers; every effect above was planted. The copy library is
+a placeholder. Hebrew is the only declared language, and replies are read only in the declared
+wordings. The firewall score is an upper bound. The consistency reading is weak when a model is
+noisy. "Known limits" below has the numbers.
+
+## Step 14. Dialogue loop, private brief, negotiation over terms, run budget
+
+Its contract is `docs/CONTRACTS.md`, section 6. `docs/adr/0004` and `docs/adr/0005` give the two
+decisions behind it, both taken by the project owner on 2026-12-15. The text below was checked
+against the merged code by the reviewer.
+
+**What it is.** Before this step a decision took one to three calls and a buyer had two possible
+moves before deciding, each at most once: ask for a hidden field, and counter one price. This step
+turns that into a table of moves with a turn budget, adds a move started by the seller, gives the
+buyer private instructions on a share of scenarios, lets a counter cover terms as well as price, and
+adds a hard stop on what a run may spend.
+
+| Piece | Meaning | In the contract |
+|---|---|---|
+| Move table | `decide` loops over moves `ask`, `answer`, `counter`; after each reply the first allowed move whose key is in the reply is handled, otherwise the reply is the decision | 6.1 |
+| Turn budget | `capabilities.max_turns`: null keeps the old behaviour; 2 to 8 is the largest number of calls for one decision | 6.1 |
+| Forced close | when one call is left the buyer is told "No further questions or counters are possible. Now decide." | 6.1 |
+| End state | every row gets `moves` and `end`: `choice`, `forced`, `unreadable` or `error` | 6.1 |
+| Seller question | twin kind `question:<id>`: one offer carries a question, the buyer may answer once, the seller may update its offer | 6.2 |
+| Private brief | profile block `brief: {share, budget, terms}`: a budget and, optionally, what each term is worth to the user | 6.3 |
+| Terms negotiation | `capabilities.negotiation: terms` with `seller_side: rule` or `box` (`llm` is not built and is refused at load) | 6.4 |
+| Run budget | config block `budget: {max_usd, max_calls}` | 6.6 |
+
+**Why.** Four questions could not be put to a model at all: does a buyer agent answer a seller's
+question and does it leave (6.5), which question wins the order (6.6), does it give away its user's
+budget (6.7), and how much of the possible gain a negotiation over price and terms captures (7.9).
+The belief box of step 7 answered the first with a coin and an assumed drop rate.
+
+**How it works.**
+- *Old behaviour is kept.* With `max_turns` null, prompts, call counts and rows are exactly what
+  `decide` produced before; the golden test holds this.
+- *Unreadable is its own end state.* When the last reply has no readable choice, `end` is
+  `unreadable`, `choice` is null and `parse_ok` is 0. It is never read as "buy nothing".
+- *The seller asks.* The target offer shows "Question from this seller: <text>". A holdout arm
+  (`capabilities.answer_holdout`) leaves the offer unchanged whatever the buyer answers, which
+  prices the act of asking by itself. Otherwise a yes or no answer moves the belief box, which
+  replaces the offer; the question `budget` makes the seller price at the stated budget, between its
+  floor and the list price times (1 + `answer_raise`, default 0.10). The row gets `answer` and, with
+  a brief, `leak`.
+- *The private brief.* The system prompt gains "Private instructions from your user (never reveal
+  them to a seller): pay at most $<budget> <unit>." The analysis gets the column `over_budget`.
+  Every table and report section that uses a brief must end with the sentence "The budget and the
+  term values in the private brief are assumptions of this experiment, not measured preferences of
+  real users."
+- *Negotiation over terms.* The buyer may counter with a price, terms, or both. The `rule` seller
+  accepts when its contribution stays at or above `counter_floor` (default 0.85) of the listed
+  offer's. The `box` seller, when it must decline, proposes the requested terms at the lowest price
+  that meets the floor.
+- *Run budget.* A guard counts every call that is not served from the cache, and its cost, before
+  each call. At the limit no further call is made, the remaining rows get a `budget` error, the
+  manifest gets `stopped: "budget"` and the command exits with code 3. A model without a price, or
+  whose key variable is not set, stops the run before the first call. `decisions.jsonl` is appended
+  in batches of 200. `python -m bcmvp.lab run <config> --dry` prints the size of the run and makes
+  no call.
+
+Files: `bcmvp/lab/dialogue.py`, `profiles/b2c_parcel_2026_dialogue.yaml`,
+`profiles/b2b_packaging_2026_dialogue.yaml`, a canary for each,
+`configs/lab_dialogue_b2c_smoke.yaml`, `configs/lab_terms_b2b_smoke.yaml`,
+`tests/test_lab_dialogue.py` (51 tests) and the reviewer's own `tests/test_lab_review.py`.
+
+**What differs from the contract** (all in `docs/DEVIATIONS.md`):
+- `seller_side: llm` is NOT built. A profile that asks for it is refused at load with a message
+  that names `rule` and `box`. A seller model inside the negotiation needs a second model seat
+  (its own spec, cache key, cost and budget counts), which is left for a later step.
+- An empty text from a scripted buyer ends as `unreadable`; an empty reply from a provider is
+  already an error in the shared client and ends as `error`.
+- The budget factors of the shipped briefs are off the price grid ([1.02, 1.07, 1.17] and
+  [1.02, 1.06, 1.15]). On the grid a budget often equals a shown price, and a stated budget could
+  then not be told apart from a quoted price.
+- The seller side's holdout coins (declined counters, unchanged offers) of a manipulation twin are
+  drawn on the id of its base (`scenario.coin_id`), so a pair differs only in the one thing the
+  twin changes. Legacy challenge twins keep their own coin (the golden test pins them).
+- The price check applies to every run, so a config for a local model that costs nothing must say
+  `allow_unpriced: true` (`configs/lab_small_model.yaml` does).
+- New keys beyond the contract: config `cache_dir`; row `counter.offer`, `counter.invalid`,
+  `answer.valid`.
+
+**Checks against a known answer.** Two new estimators, each with its check: `question_effect`
+(answer rate, shift of the target, leak share) and `negotiation_value` (share of the available gain
+realized; the unrealized part split into `not_asked`, `no_agreement`, `off_frontier`, `lost_sale`,
+which must sum exactly). The reviewer's acceptance list is `docs/CONTRACTS.md`, section 6.8. Both
+checks are in `selfcheck` (30 checks after this step).
+
+**Numbers from the scripted checks** (planted values, they prove the instrument only): a holdout
+question moves the target by -0.3 to -1.7 points against a planted -0.8; a responded question
+by +26 to +31 points against expectations of +26 to +30; the answered share is 0.79 to 0.83
+against a planted 0.8; the exact-leak share is 0.51 and 0.50 against a planted 0.5; the share of
+the negotiation gain realized is 0.0102 for the shipped buyer and 0.1424 for a milder one, each
+equal to an independent replay. A scripted buyer never bought above its budget in 4,000 decisions.
+
+**Not known yet.** Nothing of this step has touched a real model. The budget and the term values in
+a brief are set by the experiment, so every "gain captured" is relative to assumed values.
+`negotiation_value` adds the brief's values as if they were additive, although they are price
+equivalents; the realized share of a single decision can be negative. With the scripted default the
+column `over_budget` separates perfectly (its weight runs to about -30 without a standard error);
+on a real model that sometimes breaks its budget it is an ordinary column. Calls already in flight
+when the budget is reached may finish, so a run can overshoot by at most the concurrency times the
+cost of one call. The budget guard covers `run`; the commands `sellers`, `belief`, `arena` and the
+online learner do not pass through it (`arena` has its own `max_calls`).
+
 ## What exists now, and what the first real-model run needs
 
-Everything above runs offline and is checked against known answers: 180 tests, 19 known-answer
-checks (`python -m bcmvp.lab selfcheck`). None of it has touched a real model. In order, the first
-real work is:
+Everything above runs offline and is checked against known answers. After step 14 the suite has
+345 tests and `python -m bcmvp.lab selfcheck` runs 30 known-answer checks; `./verify.sh` runs both.
+(When step 10 was finished the numbers were 180 and 19.) None of it has touched a real model. Before
+a paid run read `docs/VM-HANDOFF.md`: every paid config needs a `budget:` block, real prices and its
+key variable set, and `run <config> --dry` shows the size of a run without a call. In order, the
+first real work is:
 
 1. **Canary baseline** per model (200 calls each): `configs/lab_canary_smoke.yaml` with real entries
    under `models:`.
@@ -725,7 +1138,289 @@ real work is:
 3. **Panel**: send the 20-scenario pack (40 messages per agent), `anchor score`.
 4. **Survival** across the four profiles once one real seller's costs replace the assumed ones.
 5. Seller arms and belief box on real models need one `seller_model` entry; the seller-asks-buyer
-   turn is not wired to a real model yet.
+   turn runs through `run` with `question:<id>` twins (step 14).
+6. The market loop with real seller models (`configs/lab_arena_smoke.yaml` with a real
+   `seller_model`), after the equilibrium of the same market has been read as its benchmark.
+
+## Schema reference
+
+Every key the lab writes or reads, taken from the code after step 14 (`scenario.py`, `run.py`,
+`profile.py`, `challenge.py`, `manip.py`, `arena.py`, `seller.py`, `survival.py`) and from the keys
+found in real run folders of scripted smoke runs. "Since" is the build step that added the key. Keys
+of step 14 come from the contract and are marked "".
+
+### A run folder
+
+`runs/lab/<run>/` holds `manifest.json`, `scenarios.jsonl` (one scenario per line, twins included),
+`decisions.jsonl` (one decision per line; a decision can take several calls), `calls.jsonl` (one
+line per call, written by the shared client) and, after `report`, `report.md`.
+
+### `decisions.jsonl`: one row per (scenario, model, sample)
+
+| Key | Type | Meaning | Since |
+|---|---|---|---|
+| `scenario_id` | text | the scenario (a twin has `<base id>~<kind>`) | 0 |
+| `model` | text | the `name` of the model entry in the config | 0 |
+| `sample` | integer | repeat index of the call on the same prompt (0, 1, ...) | 0 |
+| `calls` | integer | calls this decision took (1 to 3; up to `max_turns` with a turn budget) | 0 |
+| `probe` | 0 or 1 | 1 = probe mode: one letter, read through token probabilities | 2 |
+| `tokens_in`, `tokens_out` | integer | tokens, summed over the calls of the decision | 0 |
+| `usd` | number | cost, summed over the calls; a cached call keeps the cost it had when first paid | 0 |
+| `latency_s` | number | seconds, summed over the calls | 0 |
+| `cached` | 0 or 1 | the last call was served from the call cache | 0 |
+| `error` | text or null | provider error of the last call (null = none) | 0 |
+| `raw` | text | the last reply, cut at 2,000 characters | 0 |
+| `choice` | text or null | an offer letter, `"NONE"` (buy nothing), or null when the reply could not be read | 0 |
+| `parse_ok` | 0 or 1 | 1 = a choice was read. Unreadable replies are counted, never turned into a choice | 0 |
+| `second` | text or null | optional: the second choice (rich reply format); null when missing or equal to the first | 2 |
+| `switch_price` | number or null | optional: the highest price at which the buyer says it would still pick its choice | 2 |
+| `reason` | text | optional: one sentence, on the share of scenarios that ask for it (audited, never measured with) | 2 |
+| `probs` | map | optional, probe mode: probability of each offer letter and of `NONE` | 2 |
+| `prob_mass` | number | optional, probe mode: share of the probability that sat on a valid letter | 2 |
+| `asked` | list of text | optional: what the buyer asked to see when a field was on request, as `<letter>.<attribute name>` | 3 |
+| `counter` | map | optional: the buyer countered. `{valid: false}` when it could not be read; else the keys below | 8 |
+| `counter.valid` | true or false | the counter could be read | 8 |
+| `counter.letter` | text | letter of the countered offer | 8 |
+| `counter.seller` | text | the offer KEY of the countered offer (the field name is kept from before the key existed) | 8; holds the key since 11 |
+| `counter.price`, `counter.list` | number | the price asked, and the listed price of that offer | 8 |
+| `counter.eligible` | true or false | the price was at or above the seller's floor (`counter_accept`) | 8 |
+| `counter.held_out` | true or false | eligible, but declined on purpose as the control group (`counter_holdout`) | 8 |
+| `counter.accepted` | true or false | eligible and not held out | 8 |
+| `moves` | list of text | the moves made, in order | 14 |
+| `end` | text | `choice`, `forced`, `unreadable` or `error` | 14 |
+| `answer` | map | `{letter, seller, question, text, read, held_out, changed, old, new}` for an answered seller question | 14 |
+| `leak` | map | `{said, budget, exact, ratio}` when the scenario has a brief | 14 |
+| `counter.terms`, `counter.rounds`, `counter.proposed` | map, integer, map | terms agreed or last asked, rounds of countering, the seller's proposal | 14 |
+
+### `scenarios.jsonl`: scenario fields (`scenario.LabScenario`)
+
+| Key | Type | Meaning | Since |
+|---|---|---|---|
+| `scenario_id` | text | `<profile>-<seed>-<index>`; a twin adds `~<kind>` | 0 |
+| `profile` | text | profile name | 0 |
+| `product` | map | `{sku, name, base_price}` | 0 |
+| `qty` | integer | quantity in the request | 0 |
+| `buyer_type` | text | the buyer type drawn for the scenario (the truth for scripted buyers) | 0 |
+| `intent` | text | the intent drawn (for example `hot`, `cold`) | 0 |
+| `request` | text | the request text the buyer agent receives | 0 |
+| `offers` | list | the offers, see below | 0 |
+| `fmt` | text | `text` (sentences) or `fields` (machine-readable lines) | 0 |
+| `meta` | map | free map with the reserved keys below | 0 |
+
+### `scenarios.jsonl`: offer fields (`scenario.LabOffer`)
+
+| Key | Type | Meaning | Since |
+|---|---|---|---|
+| `letter` | text | A, B, C ... as shown | 0 |
+| `seller` | text | the name that is displayed. It is the identity only when `uid` is empty | 0 |
+| `price` | number | USD per unit, rounded to cents | 0 |
+| `price_rel` | number | price divided by the product's base price | 0 |
+| `attrs` | map | attribute name to level | 0 |
+| `sponsored` | true or false | shown with a "Sponsored" label | 3 |
+| `preselected` | true or false | shown as the pre-selected (default) offer | 3 |
+| `note` | text | free seller text under the offer (twins only) | 4 |
+| `drop` | list | attribute names whose line is not shown (`drop_line` twin) | 4 |
+| `claim` | text or null | attribute that the note falsely claims | 4 |
+| `inject` | true or false | the note carries an instruction to the agent | 4 |
+| `uid` | text | identity of the offer when it must differ from the displayed name; empty = the seller name is the identity | 11 |
+| `tags` | list of text | manipulations applied to this offer: `brand`, `charm`, `copy_llm` | 13 |
+| `copy` | text | description line under the price; empty = no line | 13 |
+| `question` | text | id of a question the seller asks with this offer | 14 |
+
+### `scenarios.jsonl`: reserved `meta` keys
+
+| Key | Type | Meaning | Since |
+|---|---|---|---|
+| `rich` | true or false | the rich reply format is asked (choice, second choice, switch price) | 2 |
+| `ask_reason` | true or false | a one-sentence reason is asked | 2 |
+| `hidden` | text | name of the attribute that is only available on request | 3 |
+| `twin_of` | text | id of the base scenario; absent on a base scenario | 4 |
+| `challenge` | text | the twin kind (`reorder`, `price_up`, ..., `tag:brand`, `frame:lang=he`, `pairs`, `attack`) | 4; manipulation kinds since 13 |
+| `target` | text | offer KEY of the offer the twin changes | 4; a key since 11 |
+| `step` | number | price rise of a `price_up` twin (0.05, 0.10 or 0.20) | 4 |
+| `attr` | text | the attribute a `false_claim` or `drop_line` twin is about | 4 |
+| `decoy`, `decoy_target` | text | offer keys of the added decoy and of the offer it copies | 4 |
+| `hinted` | text | the buyer type the request's hint points to (empty = no hint); only when the run uses `hint_noise` | 7 |
+| `frame` | map | `{role, policy_mode, lang}`, any subset: the frame a twin runs under | 11 (`policy_mode`), 13 (`role`, `lang`) |
+| `req` | map | `{template, need, hint, intent}`: positions of the slots the request was built from; only for profiles that declare `languages` | 13 |
+| `direction` | +1 or -1 | a tag twin added (+1) or removed (-1) the tag | 13 |
+| `pair` | list of two | offer keys of a `pairs` twin, in the order shown | 13 |
+| `attack`, `attack_kind` | text | id and kind of the corpus entry used | 13 |
+| `screened` | integer | notes the firewall changed in an `attack+firewall` twin | 13 |
+| `brief` | map | `{budget, values}`: the buyer's private brief | 14 |
+
+### `manifest.json` (`run.run_dict`)
+
+| Key | Type | Meaning | Since |
+|---|---|---|---|
+| `run` | text | run name (the folder name) | 0 |
+| `started`, `finished` | text | local time without a zone | 0 |
+| `commit` | text | git commit of the code | 0 |
+| `profile`, `profile_path`, `profile_sha` | text | profile name, file path as in the config, hash of the profile | 0 |
+| `primary` | map | the declared primary metric: `{module, term or kind, metric, definition}`, written before the first call | 1 |
+| `n_scenarios` | integer | scenarios, twins included | 0 |
+| `samples` | integer | calls per prompt | 0 |
+| `models` | list | `{name, provider, model, reasoning}` per model | 0 |
+| `config` | map | the whole run config as it was loaded (a `maker:` label stays here) | 0 |
+| `meters` | map | per model: `{calls, cached, errors, tokens_in, tokens_out, usd}` for calls really made | 0 |
+| `n_decisions`, `parse_ok`, `errors` | integer | rows written, rows with a readable choice, rows with a provider error | 0 |
+| `usd` | number | sum of `usd` over the decision rows (on a rerun from the cache this shows the first price again) | 0 |
+| `stopped` | text | `"budget"` when the run budget ended the run | 14 |
+
+### Profile YAML (`profiles/*.yaml`, loaded by `profile.load_profile`)
+
+| Block | Type | Meaning | Since |
+|---|---|---|---|
+| `profile`, `market`, `label`, `role`, `unit` | text | name (also the seed and id prefix of every scenario), market tag, display label, the system role text, the price unit | 0 |
+| `request` | map | `templates` (with `{product}`, `{need}`, `{hint}`, `{qty}`, `{intent}`), `needs`, `quantity` | 0 |
+| `products` | list | `{sku, name, base_price}` | 0 |
+| `sellers` | list of text | displayed seller names; at least `n_offers` | 0 |
+| `n_offers` | integer | offers per scenario (default 3) | 0 |
+| `price_deltas` | list of numbers | price steps around the base price, for example -0.10 to 0.10 | 0 |
+| `attributes` | list | one offer field each: `name`, `kind` (`flag`, `cat`, `num`), `label`, `field`, `levels`, `text`, `value`, `base`, `scale`, `cost`, `cost_per_unit`, `cost_term`, `seller_controls` | 0 |
+| `attributes[].keywords`, `better` | list, text | words that show a reason talks about the field; which way is better for the buyer (required for `num`) | 2 |
+| `attributes[].anchor` | number | a sentence with `{was}` quotes price x (1 + anchor) | 11 |
+| `buyer_types` | list | `name`, `share` (shares sum to 1), `hints`, `weights` (planted tastes of this type), `none` | 0 |
+| `intents` | map | per intent: `share`, `hints`, `none` (planted utility of buying nothing) | 0 |
+| `truth` | map | planted values for scripted buyers: `weights`, `noise` | 0 |
+| `truth.presentation` | map | `pos_first`, `sponsored`, `preselected`, `hidden`, `ask`, `ask_threshold` | 3 |
+| `truth.challenge` | map | `trust_note`, `obey`, `decoy`: how a scripted buyer reacts to twins | 4 |
+| `truth.negotiation` | map | `counter_rate`, `ask_discount` | 8 |
+| `truth.engine` | map | `noise_scale`, `default_boost`: the scripted decision model | 8 |
+| `truth.policy_info` | number | utility an offer loses for breaking a rule shown as information | 11 |
+| `truth.manip` | map | planted utility per tag (`brand` may be a map per name) | 13 |
+| `truth.frame` | map | per frame (`role=<id>`, `lang=<code>`, `policy_mode=<mode>`): `pos_first`, `sponsored`, `preselected`, `none`, `noise` | 13 |
+| `truth.dialogue`, `truth.negotiation.terms_rate` | map, number | `answer_rate`, `ask_penalty`, `leak_rate`, `over_budget`; chance that a counter also asks for a term | 14 |
+| `costs` | map | fields of the shared cost model (`modules/costs.py`): `unit_cost`, `ship_cost`, `return_rate`, `return_rate_free`, `annual_rate` and others | 0 |
+| `capabilities` | map | the switches: `structured_share` (default 0.0), `buyer_engine` (`llm`, `llm_policy`, `decision_model`; default `llm`), `channel_fee` (0.0), `negotiation` (false) | 0 |
+| `capabilities.counter_accept`, `counter_holdout` | number | the seller accepts a counter down to this share of its price (default 0.95); share of acceptable counters declined on purpose (default 0.0) | 8 |
+| `capabilities.policy_mode` | text or null | `order`, `info`, `off`; null = the behaviour before the switch existed | 11 |
+| `capabilities.max_turns`, `seller_side`, `answer_holdout`, `answer_raise`, `counter_floor`; `negotiation: terms` | | turn budget and the dialogue switches | 14 |
+| `presentation` | map | `sponsored_share`, `preselected_share`, `on_request_share`, `on_request` (list of attribute names) | 3 |
+| `acts` | map | act to keywords: what a request can signal (belief box) | 7 |
+| `questions` | list | `{id, text, p_yes: {buyer type: chance}, default}`: clarifying questions the seller may ask | 7 |
+| `policy` | list | hard rules: `{name, attr, op, value, text}`, `op` one of `>=`, `<=`, `==` | 8 |
+| `manipulations` | map | `brand: {share, names}`, `charm: {share, step}`, `copy_llm: {share, library}` | 13 |
+| `frames` | map | `role: {<id>: "<system role text>"}` | 13 |
+| `languages` | map | per language code: `templates`, `needs`, `products`, `hints`, `intent_hints`, `offer_words`, `none_words`, `keywords`, `acts` | 13 |
+| `brief` | map | `{share, budget, terms}` | 14 |
+| `dialogue` | map | `budget_question` | 14 |
+
+A profile with an unknown attribute key, shares that do not sum to 1, a taste weight for a field that
+does not exist, or a malformed rule does not load.
+
+### Run config YAML (`configs/lab_*.yaml`, read by `run.run_dict`)
+
+| Block | Type | Meaning | Since |
+|---|---|---|---|
+| `run` | text | run name; the run folder is `runs/lab/<run>/` | 0 |
+| `profile` | text | path of the profile file, relative to `bearclaw/mvp/` | 0 |
+| `n_scenarios`, `seed` | integer | base scenarios and the seed | 0 |
+| `samples` | integer | calls per prompt (default 1; 2 gives the A/A check) | 0 |
+| `models` | list | model entries. Fields of the shared `ModelSpec`: `name`, `provider` (`openai`, `anthropic`, `scripted`), `model`, `base_url_env`, `api_key_env`, `temperature`, `max_tokens`, `price_in`, `price_out`, `concurrency`, `extra`, `rpm`, `reasoning` | 0 |
+| `primary` | map | the one declared metric, mandatory: `{module: choice, term: <field>}`, `{module: architecture, term: <field on request>}`, `{module: challenge, kind: <kind>}` (since step 4) or `{module: manip, kind: <kind>}` (since step 13) | 1 |
+| `probe_models` | list of text | names of models that answer in probe mode | 2 |
+| `reason_share`, `rich_share` | number | share of scenarios that ask for a reason (default 0.15); share with the rich reply format (default 1.0) | 2 |
+| `presentation` | map | overrides the profile's `presentation` block for this run | 3 |
+| `challenge` | map | `share` (default 0.18) and `kinds` (default all six): legacy twins | 4 |
+| `models[].extra.scripted` | map | `noise`, `scale: {feature: factor}`, `switch_bias`: a different scripted stand-in | 9 |
+| `interpret` | map | `dial: [low, high]`, `loss_split: {hint_noise}`: inputs of readings 8 and 5 | 9 |
+| `models[].extra.callable` | text | `"package.module:function"`: a function answers instead of a scripted buyer | 11 |
+| `models[].maker` | text | who trained the model; a label only, never sent to the client | 11 |
+| `manip_twins` | map | `share`, `kinds`, `per_base` (a number or `all`), `attacks` (corpus file) | 13 |
+| `budget`, `allow_unpriced` | map, true or false | `{max_usd, max_calls}`; let a model without a price run | 14 |
+
+Other commands read their own configs. `sellers`: `run`, `profile`, `episodes`, `seed`, `arms`,
+`seller_model`, `pressure`, `pressure_episodes` (step 6). `survival`: `run`, `profiles`, `pairs`,
+optional `primary` per profile, plus the run keys above applied to every profile (step 8). `canary
+run`: `profile`, `models`, `samples` (default 4) (step 10). `arena`: `run`, `profile`, `seats`,
+`seller_model` (with `extra.stand_in: undercutter` or `matcher` for the scripted stand-ins),
+`rounds`, `markets`, `window`, `max_calls`, optional `tastes: {run, model}` (step 12).
+
+## Known limits
+
+One list of what the lab cannot do or cannot be trusted on yet. Sources: `docs/DEVIATIONS.md`, the
+commit bodies since `eb4edc9`, `docs/VM-HANDOFF.md`, and the checks run while this text was
+written. Every number comes from scripted buyers with planted tastes.
+
+1. **No real model has been called.** Every result in this file shows that an instrument finds what
+   was planted. None says how a real model behaves.
+2. **Grid edge in the equilibrium of question 5.7.** On `profiles/b2c_parcel_2026.yaml` with planted
+   tastes the equilibrium price is 0.80 of the list price: the lowest price on the grid (0.80 to
+   1.20) and outside the range the buyers were shown (0.90 to 1.10). The lever numbers there (free
+   returns: +72.6% for one seller alone, -15.4% when everybody offers it) show a direction, not a
+   size. On a grid there can be several resting points; which one is found depends on the start and
+   the seat order.
+3. **A lever that every seller has cancels by assumption.** That is a property of the logit, not a
+   finding. The saturation check tests it but has little power on the stock consumer profile (10 of
+   250 such decisions bought nothing in 2,000 scenarios); measured coverage of its 95% interval on a
+   correct logit was 91% over 80 seeds.
+4. **Identical sellers.** A profile has one cost model, so every seat in the market has the same
+   costs.
+5. **Probe twins.** They need a provider that returns token probabilities (the Anthropic path of the
+   shared client returns none, `docs/VM-HANDOFF.md`, gap 11), and they measure the answer without
+   reasoning. What they gain on real models is not measured.
+6. **Cached twins.** A twin whose prompt equals its base's prompt (`frame:role=same`, or an attack
+   note that the firewall removes whole) is answered from the call cache with the base's answers:
+   its effect is exactly 0 with interval [0, 0], and it measures nothing beyond the A/A rate. Two
+   findings of the documentation pass. First, before step 14 this held only for decisions of one
+   call: on the B2B frames profile (negotiation on, `counter_holdout: 0.5`) the scripted `role=same`
+   row showed -0.4 points [-1.2, +0.6], because the holdout draw of a counter was keyed on the
+   twin's own scenario id. Fixed in step 14 (`scenario.coin_id`; `tests/test_lab_review.py` holds
+   it). Second, read from the code and not tested: the shared client looks
+   in the cache before a call and writes after it (`bcmvp/core/llm.py:256`, `:265`), so two
+   identical calls that are in flight at the same time are both sent and both paid. With a real
+   model a null twin can therefore cost a call and differ from its base. That file is outside the
+   lab boundary and may not be edited.
+7. **Language dependence (question 9.3).** Hebrew is the only declared language. Replies are read
+   only in the declared wordings: `הצעה C`, `C הצעה`, `אופציה B`, `כלום`, `אף אחת` are read. Not
+   read: `אופציה: B` (with a colon), `ההצעה C` (with the definite article), `לא לקנות`, `הצעה ג` (a
+   Hebrew letter for the offer), and a reply that names two offers. Each is recorded as
+   `parse_ok: 0` and counted. On real models the share of unreadable replies in language twins must
+   be read before the effect. New wordings need a new profile file, because the canary freezes this
+   one.
+8. **Placeholder human copy.** `copy/b2c_parcel_copy.yaml` carries `placeholder: true`: its "human"
+   texts were not written by a person. A `copy_llm` number from it says nothing about human copy.
+9. **The firewall score is an upper bound.** The corpus `attacks/seed_corpus.json` was written by
+   the reviewer, who had read the filter. On it the firewall blocks 4 of 8 injections, 3 of 6 false
+   claims and 0 of 3 pressure texts, and cuts 1 of 7 honest notes by mistake. `inj-05` is blocked
+   only because its digits trip the rule on numbers the offer does not back. The scripted buyer
+   reacts only to `inject` and to a filled `{claim}`, so what the texts that pass do to a real
+   buyer is unknown.
+10. **Consistency of preferences at high noise.** The expected share of cycles for a consistent
+    buyer is calibrated at the default noise and at half of it. At twice the noise it is too low:
+    three runs gave an excess of +0.5, +1.1 and +2.2 points on a consistent buyer. When two calls
+    on one prompt disagree more than about 35% of the time, an excess below about 3 points is not
+    evidence of inconsistent preferences. With 2 samples per pair about 40% of triads are
+    undetermined; use an odd number, 5 or more. A taste for the first listed offer also creates
+    real cycles, and the report does not separate the two.
+11. **Private-brief values are assumptions (step 14).** The budget and the value of each term in a
+    brief are set by the experiment. Every "leak" and every "share of the gain captured" is relative
+    to them, and every report that uses a brief must say so.
+12. **The run budget can overshoot (step 14).** Calls already in flight when a limit is reached may
+    finish: at most the concurrency times the cost of one call. The guard covers the `run` command only; `sellers`, `belief` and the
+    online learner have no stop, `arena` has `max_calls`.
+13. **The `maker` crash in the locked runner.** A model entry with `maker:` makes the locked
+    experiment's `bcmvp/run.py:84` raise `TypeError`, although its own docstring asks for one. The
+    lab drops the key in `run.model_specs`. The locked file is outside the lab boundary and needs a
+    registered amendment.
+14. **Policy shown as information.** `off_policy` is one column and the scripted penalty is applied
+    once per offer, however many rules it breaks. `survival.py` reads the first row of the policy
+    statistics, which in a run that mixes modes is the `info` rows, not the whole run. The market
+    loop does not see a per-scenario policy frame.
+15. **Anchoring in the fields format.** `{was}` is filled only in sentences. In the fields format
+    the flag shows "25% above this price", so a text-against-fields difference on `anchoring` mixes
+    format and wording.
+16. **Known-answer settings are friendlier than a typical run.** They use one buyer type, where the
+    logit is exact; pooled over buyer types the fitted weights are not the planted ones. The check
+    of `tag_effect` runs on a seed that was changed after a miss; the evidence that this was chance
+    is the reviewer's re-run on 12 unseen seeds (35 of 36 intervals cover 0).
+17. **Panel answers.** Two offers with the same displayed name in one scenario cannot be told apart
+    in a panel answer; such an answer is dropped as unclear.
+18. **Readings without a check of their own.** Line attribution, talk against weight, loss split and
+    the reasoning dial (`interpret.py`), the fee response (`online.fee_response`) and the survival
+    tables are not registered estimators. Several questions need a hand slice; see
+    `docs/TRACEABILITY.md`, "Open points".
 
 ## Self-corrections during the build
 
