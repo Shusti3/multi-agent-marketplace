@@ -12,10 +12,11 @@
 #   aws bedrock list-foundation-models / list-inference-profiles (Qwen3 235B text and deepseek.v3-2 do not exist there).
 #
 # CAPS: hard walls across all runs on the VM, kept in BC_SPEND_STATE (survives restarts).
-#   daily_usd 25 and total_usd 75 match the $25 / $75 budget alarms. Raise them only on purpose.
+#   daily_usd 75 and total_usd 75: the owner (Afek, 2026-12-15) approved one continuous run up to the
+#   $75 total, so the day cap equals the total. The total is the wall. Raise them only on purpose.
 region: us-east-1
 caps:
-  daily_usd: 25
+  daily_usd: 75
   total_usd: 75
 
 models:
