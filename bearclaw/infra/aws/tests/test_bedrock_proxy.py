@@ -186,6 +186,15 @@ def test_shipped_allowlist_file_is_valid():
     assert all(r.max_output_tokens <= 4000 for r in al.models.values())
 
 
+def test_shipped_allowlist_is_credit_only():
+    """Owner's rule: nothing may be billed to the card. Marketplace models (Claude, GPT-6) and
+    Gemini (Google billing) must not be callable through the gate, even if AWS grants access."""
+    al = bp.Allowlist.load(HERE / "models.allow.yaml")
+    for mid, r in al.models.items():
+        assert r.route == "openai", mid
+        assert not any(k in mid for k in ("anthropic", "claude", "gpt-6", "gemini")), mid
+
+
 def test_gate_does_not_start_without_allowlist(env):
     with pytest.raises(SystemExit):
         bp.make_app(bp.Config({**FAKE_ENV}))

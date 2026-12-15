@@ -20,36 +20,13 @@ caps:
   total_usd: 75
 
 models:
+# CREDIT ONLY (owner's rule, 2026-12-15: "not one cent from my card, only from the credit").
+# Every model below is sold by AWS itself (AWS Pricing API, service AmazonBedrock), so the AWS
+# credit covers it. Marketplace-billed models (Anthropic Claude, OpenAI GPT-6) and Gemini
+# (Google billing) are deliberately NOT listed: the gate refuses them even if AWS grants access.
+# Add one back only with the owner's explicit approval.
   # --- Bedrock, Anthropic wire format. Sonnet 5.5 cannot turn thinking off; thinking tokens are output
   #     tokens and stay under max_output_tokens, so the cap below is also the thinking cap.
-  - id: us.anthropic.claude-sonnet-5-5
-    route: anthropic
-    price_in: 2.5        # Bedrock us regional $2.20 (offer rate card) x1.1, rounded up; checked: 2026-12-15
-    price_out: 12.5      # Bedrock $11.00 x1.1, rounded up; checked: 2026-12-15
-    max_output_tokens: 1200
-    reasoning: [none, low]
-    rpm: 20              # new accounts get 2-3 RPM until the quota increase lands; the gate paces below it
-    concurrency: 4
-
-  - id: us.anthropic.claude-haiku-5-5
-    route: anthropic
-    price_in: 0.13       # Bedrock us regional $0.11 (<=100K prompt; the gate refuses bodies > 256 KB) x1.1; checked: 2026-12-15
-    price_out: 0.65      # Bedrock $0.55 x1.1, rounded up; checked: 2026-12-15
-    max_output_tokens: 1200
-    reasoning: [none, low]
-    rpm: 20
-    concurrency: 4
-
-  # --- Bedrock, OpenAI wire format (ids to confirm with `bc-models gpt|qwen|deepseek`)
-  - id: us.openai.gpt-6-sol
-    route: openai
-    price_in: 2.5        # Bedrock us regional $2.20 (offer rate card, standard, short context) x1.1; checked: 2026-12-15
-    price_out: 12.5      # Bedrock $11.00 x1.1, rounded up; checked: 2026-12-15
-    max_output_tokens: 3000
-    reasoning: [none, minimal, low]
-    rpm: 20
-    concurrency: 4
-
   - id: qwen.qwen3-next-80b-a3b
     route: openai
     price_in: 0.16  # Bedrock us-east-1 $0.14 (AWS Pricing API, standard) x1.1, rounded up; checked: 2026-12-15
@@ -110,16 +87,5 @@ models:
     price_out: 2.10 # Bedrock $1.85 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none]
-    rpm: 20
-    concurrency: 4
-
-  # --- Gemini direct (key held by the gate only: SSM /bearclaw/gate/GEMINI_API_KEY). Set the provider-side
-  #     spend cap in Google AI Studio too; the gate is the second wall, not the only one.
-  - id: gemini-3.5-flash
-    route: gemini
-    price_in: 1.0        # ceiling; checked: no
-    price_out: 6.0       # ceiling; checked: no
-    max_output_tokens: 1200
-    reasoning: [none, low]
     rpm: 20
     concurrency: 4
