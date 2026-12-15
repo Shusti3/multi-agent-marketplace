@@ -1,0 +1,22 @@
+# Smoke config, scripted, costs nothing. Question 6.1: a MODEL in the sensor's seat of the belief
+# box. The sensor only labels a shopper's request with signals (price, risk, speed, ...); it never
+# sees a price. This file runs two offline stand-ins, so it shows that the command works and that
+# its scores are right on a known answer. It says nothing about real models.
+#
+#   python -m bcmvp.lab sensor configs/lab_sensor_smoke.yaml
+#
+# Writes runs/lab/lab_sensor_smoke/: sensor.md (the report), sensor.csv, labels.jsonl (what every
+# sensor said about every request), manifest.json, calls.jsonl.
+# For a real model, put a real entry under `models:` and add `budget: {max_usd: ..., max_calls: ...}`.
+# One call is made per model and unique request text (`python -m bcmvp.lab sensor <config> --dry`
+# prints the number).
+run: lab_sensor_smoke
+profile: profiles/b2c_parcel_2026.yaml
+train: 300                 # scenarios used to learn which signals each buyer type and intent gives
+test: 150                  # scenarios that are scored
+seed: 80
+hint_noise: 0.4            # 40% of requests do not reveal the buyer type
+ask_drop: 0.03             # chance that a clarifying question loses the buyer (an assumption)
+models:
+  - {name: sensor-exact, provider: scripted}                                   # labels exactly like the keyword list: must equal the reference row
+  - {name: sensor-misses, provider: scripted, extra: {scripted: {drop: 0.4}}}  # misses 40% of the signals: must score lower

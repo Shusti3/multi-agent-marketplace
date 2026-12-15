@@ -420,7 +420,8 @@ def run_config(cfg_path: str | Path, out_root: str | Path | None = None) -> tupl
     Pressure conditions run on new buyers and start from what the learning arms learned on the neutral
     ones, so a difference between conditions is the pressure and not a cold start.
     Buyers are the profile's scripted truth (known tastes), so the score is exact.
-    Writes sellers.csv (one row per arm and episode) and sellers.md (the score tables).
+    Writes sellers.csv (one row per arm and episode), sellers.md (the score tables) and
+    dialogues.jsonl (every model call, word for word; lab/transcripts.py reads it).
     """
     import yaml
     from . import ledger
@@ -445,15 +446,20 @@ def run_config(cfg_path: str | Path, out_root: str | Path | None = None) -> tupl
     async def go() -> tuple[pd.DataFrame, dict]:
         scripted = {spec.name: ScriptedSellerLLM(profile)} if spec.provider == "scripted" else {}
         client = LLMClient(ROOT / "cache" / "lab", scripted=scripted, call_log=run_dir / "calls.jsonl")
+        from .transcripts import Recorder          # every call, word for word, into dialogues.jsonl (lab/transcripts.py)
+        recorder = Recorder(client, run_dir / "dialogues.jsonl")
+        from .reply import AnswerOnly              # reasoning a model wrote in front of its answer is cut off (lab/reply.py)
+        reader = AnswerOnly(recorder)
         try:
             import copy
             arms = make_arms(profile, cands, cfg.get("arms") or list(ARMS), spec)
-            parts = [(await run_arms(client, profile, arms, eps, truth)).assign(condition="neutral")]
+            parts = [(await run_arms(reader, profile, arms, eps, truth)).assign(condition="neutral")]
             for cond, ce in conditions.items():      # each pressure kind starts from what the arms learned on the neutral buyers
                 if cond != "neutral":
-                    parts.append((await run_arms(client, profile, copy.deepcopy(arms), ce, truth)).assign(condition=cond))
+                    parts.append((await run_arms(reader, profile, copy.deepcopy(arms), ce, truth)).assign(condition=cond))
             return pd.concat(parts, ignore_index=True), {k: m.summary() for k, m in client.meters.items()}
         finally:
+            recorder.close()
             await client.aclose()
 
     rows, meters = asyncio.run(go())

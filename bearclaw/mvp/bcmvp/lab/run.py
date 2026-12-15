@@ -1,7 +1,8 @@
 """Lab runner: profile + config -> scenarios -> decisions on disk.
 
 Run folder (runs/lab/<run>/): manifest.json (what was asked, by which code and profile),
-scenarios.jsonl, decisions.jsonl (one line per decision: the parsed reply plus calls, tokens, cost, errors).
+scenarios.jsonl, decisions.jsonl (one line per decision: the parsed reply plus calls, tokens, cost, errors),
+dialogues.jsonl (one line per call: the messages sent and the reply, word for word; lab/transcripts.py reads it).
 Calls go through core.llm.LLMClient, so they are cached, metered, rate-limited and retried exactly
 like the locked experiment's calls.
 
@@ -676,10 +677,14 @@ def run_dict(cfg: dict, out_root: str | Path | None = None) -> Path:
     async def go() -> list[dict]:
         client = LLMClient(cache_dir(cfg), scripted=scripted_agents(profile, models), call_log=run_dir / "calls.jsonl")
         guard = BudgetGuard(client, budget.get("max_usd"), budget.get("max_calls")) if budget else None
+        from .transcripts import Recorder          # every call, word for word, into dialogues.jsonl (lab/transcripts.py)
+        recorder = Recorder(guard or client, run_dir / "dialogues.jsonl")
+        from .reply import AnswerOnly              # reasoning a model wrote in front of its answer is cut off (lab/reply.py)
         try:
-            return await run_decisions(guard or client, profile, scenarios, models, int(cfg.get("samples", 1)),
+            return await run_decisions(AnswerOnly(recorder), profile, scenarios, models, int(cfg.get("samples", 1)),
                                        run_dir / "decisions.jsonl", probe_models=set(cfg.get("probe_models") or []))
         finally:
+            recorder.close()
             manifest["meters"] = {k: m.summary() for k, m in client.meters.items()}
             if guard is not None:
                 manifest["budget"] = guard.summary()

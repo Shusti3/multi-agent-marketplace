@@ -994,7 +994,8 @@ def run_arena(cfg_path: str | Path, out_root: str | Path | None = None) -> tuple
     <lab run folder>, model: <name>} takes the buyers from a fitted run instead of the profile's
     scripted truth.
 
-    Writes arena.csv (one row per market, round and seat), arena.md and manifest.json into
+    Writes arena.csv (one row per market, round and seat), arena.md, manifest.json and
+    dialogues.jsonl (every model call, word for word; lab/transcripts.py reads it) into
     runs/lab/<run> (or out_root/<run>) and returns (folder, rows, summary). Real-model runs are
     appended to the run ledger.
     """
@@ -1036,12 +1037,16 @@ def run_arena(cfg_path: str | Path, out_root: str | Path | None = None) -> tuple
         throwaway = tempfile.TemporaryDirectory() if spec is None or spec.provider == "scripted" else None
         client = LLMClient(throwaway.name if throwaway else ROOT / "cache" / "lab", scripted=scripted,
                            call_log=run_dir / "calls.jsonl")
+        from .transcripts import Recorder          # every call, word for word, into dialogues.jsonl (lab/transcripts.py)
+        recorder = Recorder(client, run_dir / "dialogues.jsonl")
+        from .reply import AnswerOnly              # reasoning a model wrote in front of its answer is cut off (lab/reply.py)
+        reader = AnswerOnly(recorder)
         parts, sums, used, seats = [], [], 0, make_seats(seats_cfg, spec)
         try:
             for m in range(markets):
                 product = profile.products[m % len(profile.products)]
                 seats = make_seats(seats_cfg, spec, product=product, sample_base=m * SAMPLE_STRIDE)
-                df = await play(client, market, seats, rounds, window=window,
+                df = await play(reader, market, seats, rounds, window=window,
                                 max_calls=None if max_calls is None else max_calls - used)
                 df.attrs["max_calls"] = max_calls
                 used += df.attrs["calls"]
@@ -1051,6 +1056,7 @@ def run_arena(cfg_path: str | Path, out_root: str | Path | None = None) -> tuple
                     break                                     # the cap is for the whole run: later markets are not started
             return parts, sums, seats, {k: v.summary() for k, v in client.meters.items()}
         finally:
+            recorder.close()
             await client.aclose()
             client.cache.close()
             if throwaway:

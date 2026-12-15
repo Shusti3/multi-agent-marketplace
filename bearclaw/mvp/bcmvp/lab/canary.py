@@ -110,8 +110,9 @@ def run(cfg: dict, cache_root: Path | None = None) -> list[dict]:
 
     async def go() -> list[dict]:
         client = LLMClient(cache, scripted=scripted_agents(profile, models))
+        from .reply import AnswerOnly              # reasoning a model wrote in front of its answer is cut off (lab/reply.py)
         try:
-            return await run_decisions(client, profile, scenarios, models, samples)
+            return await run_decisions(AnswerOnly(client), profile, scenarios, models, samples)
         finally:
             await client.aclose()
 

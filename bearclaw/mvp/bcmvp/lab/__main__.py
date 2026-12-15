@@ -181,6 +181,44 @@ def cmd_firewall(a: argparse.Namespace) -> None:
               + (f"   (written to evade: {r['evades']})" if r["evades"] else ""))
 
 
+def cmd_transcripts(a: argparse.Namespace) -> None:
+    """Write a readable sample of a run's conversations, word for word: `transcripts.md` in the run
+    folder (and `transcripts.html` with --html). A buyer run gets one section per sampled decision
+    (what the buyer agent was told, the offers as shown, every turn, how it ended); a seller or arena
+    run gets one section per sampled call. The sample is spread over model x condition. No model call."""
+    from . import transcripts
+    out = transcripts.write(a.run_dir, n=a.n, seed=a.seed, model=a.model, kind=a.kind, moves=a.moves, end=a.end, html=a.html)
+    print(f"{len(out['picked'])} conversations written: {out['path']}" + (f"\nhtml: {out['html_path']}" if out.get("html_path") else ""))
+    for (model, cond), s in sorted(out["strata"].items()):
+        print(f"  {model:<18} {cond:<28} shown {s['shown']} of {s['eligible']} (in the run: {s['run']})")
+
+
+def cmd_sensor(a: argparse.Namespace) -> None:
+    """Question 6.1: a model as the sensor that reads buyer type and intent from the request. Runs a
+    sensor config and prints its report (also written as sensor.md). `--dry` makes no call. A run
+    its budget stopped still writes the report and exits with code 3."""
+    import json
+    from pathlib import Path
+
+    import yaml
+
+    from . import sensor
+    if a.dry:
+        d = sensor.dry(yaml.safe_load(Path(a.config).read_text()))
+        print(f"dry run of {d['run']} (profile {d['profile']}): no call was made\n"
+              f"different requests: {d['unique_requests']}   (train {d['train']} + test {d['test']} scenarios)\n"
+              f"calls at most: {d['calls_at_most']}   (one call per request and model)\n"
+              f"input tokens, estimate: {d['input_tokens']}   (characters / 4, all models together)")
+        if d["budget"]:
+            print(f"budget of the config: {d['budget']}")
+        return
+    run_dir, _ = sensor.run_config(a.config)
+    print((Path(run_dir) / "sensor.md").read_text())
+    print(f"run folder: {run_dir}")
+    if json.loads((Path(run_dir) / "manifest.json").read_text()).get("stopped") == "budget":
+        raise SystemExit(EXIT_BUDGET)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -248,6 +286,22 @@ def main() -> None:
     r.add_argument("profile", help="a profile file")
     r.add_argument("--corpus", default="attacks/seed_corpus.json", help="the attack corpus file")
     r.set_defaults(fn=cmd_firewall)
+    r = sub.add_parser("transcripts", help="write a readable sample of a run's conversations, word for word "
+                                           "(transcripts.md in the run folder; no model call)")
+    r.add_argument("run_dir")
+    r.add_argument("--n", type=int, default=50, help="conversations to show, spread over model x condition")
+    r.add_argument("--seed", type=int, default=0, help="another seed draws another sample")
+    r.add_argument("--model", default=None, help="only this model")
+    r.add_argument("--kind", default=None, help="only this condition: base, or a twin kind such as question:budget")
+    r.add_argument("--moves", action="store_true", help="only decisions in which the buyer made a move (ask, answer, counter)")
+    r.add_argument("--end", default=None, choices=["choice", "forced", "unreadable", "error"], help="only decisions that ended this way")
+    r.add_argument("--html", action="store_true", help="also write transcripts.html (one file, chat layout)")
+    r.set_defaults(fn=cmd_transcripts)
+    r = sub.add_parser("sensor", help="a model as the sensor that reads buyer type and intent from the request "
+                                      "(question 6.1; writes sensor.md)")
+    r.add_argument("config")
+    r.add_argument("--dry", action="store_true", help="make no call: print the number of different requests and calls")
+    r.set_defaults(fn=cmd_sensor)
     a = p.parse_args()
     a.fn(a)
 
