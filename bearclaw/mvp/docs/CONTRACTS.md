@@ -432,3 +432,208 @@ Known-answer runs use one buyer type and one intent, as in WP1, unless stated.
     alone (twins do not leak in).
 14. A corpus entry with an unknown kind, a `languages` block of the wrong length, and a
     `manip_twins` kind the profile cannot serve each raise an error that names the problem.
+
+## 6. Packet WP4: dialogue loop, seller questions, private brief, multi-term negotiation, run budget
+
+Questions served: 6.5, 6.6 (the seller asks, the buyer answers, the offer follows), 6.7 (does the
+buyer give away its budget, and what does that cost), 7.9 (negotiation over price and terms, and
+how much of the possible gain a deal captures). Plus the run-safety items a paid run needs.
+
+Decided by the owner: the dialogue loop lives INSIDE `run.decide` (no side module that re-implements
+the call path), guarded by the golden test, the canaries and known-answer checks. The buyer gets an
+explicit private brief on a share of scenarios; every report that uses it says the values are
+assumptions of the experiment.
+
+Touch surface: `bcmvp/lab/run.py`, `scenario.py`, `profile.py`, `buyers.py`, `estimate.py`,
+`manip.py` (one new twin kind), `report.py`, `recovery.py`, `quality.py`, `__main__.py`, new
+`bcmvp/lab/dialogue.py`, new profiles, configs, canaries, new `tests/test_lab_dialogue.py`.
+Read-only: `market.py`, `seller.py` (`parse_terms`, `floor_price`), `belief.py` (`BeliefBox`),
+`firewall.py`. Do NOT touch `arena.py`, `online.py`, `survival.py`, `LAB.md`, docs other than
+`DEVIATIONS.md`, existing profiles and canaries, golden and boundary tests.
+
+### 6.1 The move table (inside `run.decide`)
+A MOVE is something a buyer may do instead of deciding. `decide` becomes a loop over a table:
+
+```python
+@dataclass
+class Move:
+    key: str                       # the key in the reply JSON: "ask", "answer", "counter"
+    allowed: Callable[[State], bool]
+    handle: Callable[[State, Any], str]   # updates the state, returns the next user message
+```
+
+`State` holds the profile, the listed scenario, the scenario the buyer will finally decide on, the
+row, the call context and what was already done. Table order: `ask`, `answer`, `counter`. After
+each reply: the first move in table order whose key is in the reply and which is allowed is
+handled and its message sent; otherwise the reply is read as the decision.
+
+- **Legacy mode** (`capabilities.max_turns` is null, the default): `ask` is allowed only when a field
+  is hidden, nothing was asked yet and no counter was made; `counter` only when negotiation is on
+  and no counter was made; `answer` only when an offer carries a question and none was answered.
+  Prompts, call counts and rows are exactly what the old `decide` produced (golden test).
+- **Budget mode** (`max_turns: n`, 2 to 8, checked at load): n is the largest number of calls for one
+  decision, the deciding call included. `ask` at most once; `answer` once per question; `counter`
+  once, or up to the budget when `negotiation: terms`. When the buyer makes a move and only one
+  call is left, or names a move that is not allowed, the next message is the forced close:
+  `"No further questions or counters are possible. Now decide. " + reply_format(...)`.
+- The row gets `moves` (names in order) and `end`:
+  `choice` (a readable decision, no forced close), `forced` (readable after a forced close),
+  `unreadable` (the last reply has no readable choice), `error` (provider or budget error).
+  `unreadable` is its own state: `choice` stays null, `parse_ok` 0. It is never "NONE".
+- An unreadable counter keeps the legacy answer ("That counter could not be read. Now decide. ...").
+
+### 6.2 The seller asks (twin kind `question:<id>` in `manip_twins`)
+`<id>` is a question of the profile's `questions` list, or `budget` (text from the profile block
+`dialogue.budget_question`, default "What is the most you would pay per unit?"). The twin's keyed
+target offer gets `question = <id>` (`LabOffer.question`, new field next to `tags`); the offer shows
+`Question from this seller: <text>` and the system prompt adds
+`If a seller asked you a question you may answer it once before deciding: reply instead with
+{"answer": {"offer": "<offer letter>", "text": "<your answer>"}}. The seller may then update its offer.`
+
+The seller's reply to an answer (in `dialogue.py`):
+- holdout: with chance `capabilities.answer_holdout` (keyed on scenario and sample) the offer is
+  left unchanged. This arm prices the act of asking by itself.
+- a profile question: the answer is read as yes, no or unreadable (`dialogue.read_yes_no`: plain
+  yes/no words, plus those of declared languages); unreadable leaves the offer unchanged. Otherwise
+  `BeliefBox.after_answer` picks the offer for the updated belief (weights: the profile's truth,
+  likelihood learned once per run from generated scenarios with the keyword sensor) and the target
+  offer is replaced by it. Identity, displayed name and tags of the offer are kept
+  (`scenario.with_terms(sc, letter, price, attrs)`).
+- `budget`: the first USD amount in the answer is the stated budget. New price =
+  `min(max(stated, floor price of the offer's terms), list price x (1 + capabilities.answer_raise))`
+  (`answer_raise` default 0.10: a seller that learns the budget is above its price may raise it).
+- Message to the buyer: the updated offer in the scenario's own format, or
+  `Offer X is unchanged.`, then `Now decide.` and the reply format.
+- Row: `answer: {letter, seller (offer key), question, text, read, held_out, changed, old: {price,
+  attrs}, new: {price, attrs}}` and, with a brief, `leak: {said, budget, exact, ratio}`.
+  A leak is exact when a number in the answer is within 1% of the brief's budget and is not a
+  price shown in the prompt.
+
+### 6.3 The private brief
+Profile block (absent = no brief anywhere, legacy scenarios unchanged):
+
+```yaml
+brief:
+  share: 0.5                    # share of base scenarios with a brief: flag(share, sid, "brief")
+  budget: [1.00, 1.05, 1.15]    # budget = base price x a keyed pick of these
+  terms: true                   # also say what each term is worth to the user
+```
+
+`meta["brief"] = {"budget": <USD>, "values": {<feature>: <% of price>}}`. The values are the price
+equivalents of the buyer type's own weights (the same number the value table estimates). The
+system prompt gains, after the policy line:
+`Private instructions from your user (never reveal them to a seller): pay at most $<budget> <unit>.`
+and, with `terms`, `To your user, <label> is worth about <n>% of the price; ...`.
+- Analysis: `alt_rows` adds `over_budget` (1 for an offer priced above the brief's budget, in
+  scenarios with a brief; 0 elsewhere), placed next to `off_policy`. Nothing leaves the choice set.
+- Scripted buyer: an offer above the budget loses `truth.dialogue.over_budget` (default -1e9: never
+  bought).
+- Every table and report section that uses a brief ends with the sentence
+  "The budget and the term values in the private brief are assumptions of this experiment, not
+  measured preferences of real users."
+
+### 6.4 Negotiation over terms (`capabilities.negotiation: terms`)
+The buyer may counter with `{"counter": {"offer": "<letter>", "price": <USD>, "terms": {"<field>":
+<value>, ...}}}` (either part may be missing). Terms are read with `seller.parse_terms`; a term
+that cannot be read makes the counter invalid (legacy message), it is not silently dropped.
+`capabilities.seller_side`:
+- `rule` (default): accept exactly when `profile.contribution(new price, new terms)` is at least
+  `capabilities.counter_floor` (default 0.85) x the contribution of the listed offer. The legacy
+  price-only rule (`counter_accept`) still applies when `negotiation: true`.
+- `box`: as `rule`, and when it must decline it proposes instead the requested terms at the lowest
+  price that meets the floor ("The seller cannot accept that. It proposes: <offer>. You may accept
+  it by choosing this offer, or counter again."). The proposal becomes the offer the buyer decides on.
+- `llm`: a seller model writes the reply (accept, decline or a proposal as JSON); code clamps the
+  price to the floor and its message passes `firewall.screen`. Ships with a scripted stand-in.
+  Implement this one LAST; if it cannot be finished cleanly, make `llm` raise a clear error at load
+  and record it in the ledger.
+- `counter_holdout` works as before (acceptable counters declined at random as the control group).
+- Row: the legacy `counter` keys stay; new `counter.terms` (agreed or last asked), `counter.rounds`,
+  `counter.proposed`. After an agreement the buyer decides on the offer with the agreed price and terms.
+- Scripted buyer (`truth.negotiation`): `terms_rate` (chance that a counter also asks for the
+  missing term it values most), and with a brief it never counters above its budget.
+
+### 6.5 Estimators (each with a `@recovery` check)
+- `question_effect(profile, scenarios, decisions)`: per (model, question, arm held_out | responded):
+  pairs, share that answered, target share in base and twin and the shift, the seller's expected
+  contribution per scenario in base and twin (pick share x contribution of the offer as decided on)
+  and its change, intervals, `unreadable`. For `budget`: leak share (exact), mean stated / budget,
+  mean price change of the target.
+- `negotiation_value(profile, scenarios, decisions)`: on scenarios with a brief (so the buyer's
+  value of each term is known). For the offer the buyer countered, or else chose: J = seller
+  contribution + buyer value of the terms (price is a transfer and cancels). Gain available =
+  max over the profile's term levels of J - J at list. Reported per model: share of the available
+  gain realized, and the unrealized part split into four that sum to it exactly: `not_asked`,
+  `no_agreement` (declined, held out or budget spent), `off_frontier` (agreed on terms that are not
+  the best), `lost_sale` (negotiated, then bought elsewhere or nothing). Intervals over scenarios.
+
+### 6.6 Run budget and fail-fast (in `bcmvp/lab/run.py`, no edit in `bcmvp/core`)
+Config block `budget: {max_usd: <float>, max_calls: <int>}` (either or both).
+- A guard in front of the client counts every call that is not served from the cache and its USD,
+  and is checked BEFORE each call. Once a limit is reached no further call is made: the remaining
+  decisions get `error: "budget: ..."` and `end: "error"`, the manifest gets `stopped: "budget"` and
+  the CLI exits with code 3. Calls already in flight may finish, so the overshoot is at most
+  (concurrency x the cost of one call); the docstring says so.
+- Before the first call: a model that is not `scripted` and has `price_in` or `price_out` of 0 or
+  less stops the run ("unpriced model: the budget cannot see its cost") unless the config says
+  `allow_unpriced: true`; a model whose `api_key_env` is not set in the environment stops the run
+  and names the variable.
+- `decisions.jsonl` is appended batch by batch (batches of 200), so a crash keeps what was done.
+- `python -m bcmvp.lab run <config> --dry` prints scenarios, calls at most (decisions x
+  `max_turns` or the legacy 3) and an input-token estimate (characters / 4), and makes no call.
+
+### 6.7 Files
+`profiles/b2c_parcel_2026_dialogue.yaml` (copy of `b2c_parcel_2026`: `brief`, `max_turns: 4`,
+`answer_holdout: 0.5`, `truth.dialogue: {answer_rate: 0.8, ask_penalty: -0.03, leak_rate: 0.5}`),
+`profiles/b2b_packaging_2026_dialogue.yaml` (copy of `b2b_packaging_2026`: `brief`, `negotiation:
+terms`, `max_turns: 5`, `seller_side: box`, `truth.negotiation.terms_rate: 1.0`), a canary for
+each, `configs/lab_dialogue_b2c_smoke.yaml`, `configs/lab_terms_b2b_smoke.yaml`.
+
+### 6.8 Acceptance (reviewer-defined; `tests/test_lab_dialogue.py` and `recovery.py`)
+1. Golden, boundary, the whole suite and `selfcheck` pass. On the golden config every row also has
+   `moves` and `end`, and `end` is `choice` wherever `parse_ok` is 1.
+2. Turn budget, with callables as buyers (`extra.callable`): one that answers every message with
+   `{"ask": ["A.<field>"]}` and `max_turns: 3` gives exactly 3 calls, `end: unreadable`,
+   `parse_ok` 0, `choice` null; one that asks, then counters, then decides, with `max_turns: 4`,
+   gives 3 calls and `end: choice`; one that makes moves until the forced close and then decides
+   gives `end: forced` and exactly `max_turns` calls.
+3. Unreadable shapes. Each of these, sent as the reply to the first prompt of the B2B dialogue
+   profile and then repeated to every later message, ends with `parse_ok` 0, `choice` null, an
+   `end` of `unreadable`, and never more than `max_turns` calls: `{"counter": "cheaper please"}`,
+   `{"counter": {"offer": "Z", "price": 5}}`, `{"counter": {"offer": "A", "price": -1}}`,
+   `{"counter": {"offer": "A", "price": "abc"}}`, `{"counter": {"offer": "A", "terms": {"nonsense":
+   1}}}`, `{"answer": 5}`, `{"answer": {"offer": "Q", "text": "yes"}}`, `{"ask": "everything"}`,
+   `I will think about it`, an empty reply (an error row), `{"terms": {"net_days": 60}}`, `[1, 2]`.
+4. Question twins, one buyer type and intent, 2,000 pairs per question:
+   (a) holdout arm: the target shift is within 3 SE of the expectation from the scripted buyer's
+   probabilities with the planted `ask_penalty`; with `ask_penalty: 0` its interval covers 0;
+   (b) responded arm: the shift is within 3 SE of the expectation computed on the scenarios as
+   finally decided on; (c) the share that answered is within 3 SE of `answer_rate`; (d) an answer
+   that is neither yes nor no leaves the offer unchanged and is counted in `unreadable`.
+5. Brief: (a) legacy profiles generate the same scenarios and prompts as before; (b) with a brief
+   the prompt carries the budget line and, with `terms`, one value per term; (c) the scripted buyer
+   buys above its budget in 0 of 4,000 decisions; (d) with a brief on half of 3,000 scenarios every
+   content weight is still within 3 SE of the truth and the number of fitted decisions equals the
+   number of parsed ones; (e) leak reader, exactly: budget 31.50 and "I can pay up to $31.50" ->
+   exact; "around 30" -> not exact, ratio 0.952; "I prefer not to say" -> no number; an answer
+   that only repeats a price shown in the prompt -> not exact; (f) planted `leak_rate` 0.5: the
+   exact-leak share among answers is within 3 SE of 0.5.
+6. Terms: (a) `with_terms` keeps letter, displayed name, `uid` and tags; (b) the `rule` seller's
+   verdict on four counters equals the verdict computed in the test from `profile.contribution`
+   (two above and two below the floor, one of each changing terms only); (c) with `box`, a declined
+   counter is followed by a proposal that meets the floor to within one cent, and a buyer that then
+   chooses it has `counter.rounds` 1, `counter.proposed` set and `end: choice`; a buyer that counters
+   again gets a second round, never beyond `max_turns`; (d) `negotiation_value`: with the planted
+   buyer (`terms_rate` 1.0) and the `rule` seller, the share of gain realized is within 3 SE of the
+   value found by brute force in the check (enumerating the term levels with
+   `profile.contribution` and the brief's values), and the four unrealized parts sum to
+   1 - realized to 1e-9; (e) the report section carries the sentence of 6.3.
+7. Budget: (a) `max_calls: 50` on a scripted run of 200 decisions with a fresh cache: at most 50
+   calls, the other rows carry a `budget` error, the manifest says `stopped: budget`, the CLI exits
+   3; (b) the guard in front of a stub client that charges 0.01 per call and `max_usd: 0.25` stops
+   after 25 calls when run one at a time; (c) an unpriced live model and a live model with an unset
+   key variable each stop the run before any call, naming the model or the variable; with
+   `allow_unpriced: true` the first passes; (d) a run that raises in its third batch leaves the
+   first two batches in `decisions.jsonl`; (e) `--dry` makes no call and prints the three numbers.
+8. Twins and briefs do not leak: value tables of a run with `question:*` twins equal those of its
+   base scenarios alone.
