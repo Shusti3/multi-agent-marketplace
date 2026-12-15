@@ -31,6 +31,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .profile import Profile
+from .reply import offer_letter
 
 LETTERS = "ABCDEFGH"
 
@@ -375,7 +376,7 @@ def parse_counter(sc: LabScenario, item: Any) -> tuple[str, float] | None:
     """A valid {"offer": letter, "price": usd} counter, or None."""
     if not isinstance(item, dict):
         return None
-    letter = str(item.get("offer", "")).strip().upper().replace("OFFER", "").strip()
+    letter = offer_letter(item.get("offer", ""))
     try:
         price = float(str(item.get("price")).replace("$", "").replace(",", ""))
     except (TypeError, ValueError):
@@ -481,7 +482,7 @@ def parse_ask(profile: Profile, sc: LabScenario, items: Any) -> list[str]:
     out = []
     for it in items:
         letter, _, fld = str(it).strip().partition(".")
-        letter = letter.strip().upper().replace("OFFER", "").strip()
+        letter = offer_letter(letter)
         if letter in sc.letters() and (not fld or fld.strip().lower().replace(" ", "_") in names):
             if f"{letter}.{a.name}" not in out:
                 out.append(f"{letter}.{a.name}")

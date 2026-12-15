@@ -41,6 +41,7 @@ from ..core.llm import LLMClient, LLMResult, ModelSpec, parse_json_reply
 from ..modules.choice import normalize_choice
 from .buyers import ScriptedBuyer, gumbel_u
 from .profile import Profile, load_profile
+from .reply import choice_value, tidy_choice
 from .scenario import (FORCED_CLOSE, NOW_DECIDE, PROBE_NONE, LabScenario, coin_id, counter_message, generate, offer_key, parse_ask,
                        parse_counter, render, reply_format, reveal_message, with_price)
 
@@ -71,6 +72,7 @@ def read_choice(profile: Profile | None, raw: Any, letters: set[str]) -> str | N
     translated: a letter of another alphabet is never mapped to an offer letter, so such a reply
     stays unreadable (`parse_ok: 0`) and is counted as such. For a profile without `languages`,
     and when no profile is given, this is `normalize_choice` and nothing more."""
+    raw = tidy_choice(raw)                     # "OFFER_C" -> "C" (lab/reply.py); anything else is untouched
     if profile is None or not profile.languages or raw is None:
         return normalize_choice(raw, letters)
     text = str(raw).strip()
@@ -94,7 +96,7 @@ def parse_decision(sc: LabScenario, text: str, profile: Profile | None = None) -
     """
     parsed = parse_json_reply(text) or {}
     letters = set(sc.letters()) | {"NONE"}
-    choice = read_choice(profile, parsed.get("choice"), letters)
+    choice = read_choice(profile, choice_value(parsed), letters)     # "choice", or "first" when there is no "choice"
     out = {"choice": choice, "parse_ok": int(choice is not None)}
     if sc.meta.get("rich", False) and choice is not None:
         second = read_choice(profile, parsed.get("second"), letters)

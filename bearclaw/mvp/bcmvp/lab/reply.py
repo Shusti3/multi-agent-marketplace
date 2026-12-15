@@ -24,7 +24,22 @@ What is not done. `modules/choice.normalize_choice` and `core/llm.py` are not ed
 happens before either sees the text. The cache keeps the provider's reply as it came; the cut is
 applied on every read, so it is the same on a rerun. A model's reasoning is never used as data.
 Put `AnswerOnly` OUTSIDE the recorder of `lab/transcripts.py`: then dialogues.jsonl keeps the full
-reply, reasoning included, for a person to read."""
+reply, reasoning included, for a person to read.
+
+Two spellings a real model used (added 2026-12-15 after the first contact run; docs/DEVIATIONS.md,
+row "RUN 2026-12-15"). Both are read here, in front of `normalize_choice`, which is not edited:
+
+  `offer_letter` / `tidy_choice`   "OFFER_C", "offer-c", "Option: B": the word offer, option or
+      seller, ONE separator (_ - : #) and ONE letter. `normalize_choice` already reads "Offer C";
+      the separator forms were unreadable. The letter is still checked against the scenario's
+      letters by the caller, so "OFFER_Z" stays unreadable.
+  `choice_value`   {"first": "B", "second": "C"}: a model that mirrors the "second" key of the
+      rich reply format and writes "first" for "choice". Read only when the reply has NO "choice"
+      key at all; a reply that has both is read by its "choice".
+
+Both only add readings: every reply that was readable before is read exactly as before (the tests
+check this against the old expressions). Nothing is guessed: two letters, a word that merely starts
+with an offer letter and prose stay unreadable."""
 from __future__ import annotations
 
 import dataclasses
@@ -33,6 +48,48 @@ from typing import Any
 
 TAGS = ("reasoning", "think", "thinking", "analysis")
 _OPEN = re.compile(r"\A\s*<(" + "|".join(TAGS) + r")\b[^>]*>", re.I)
+# the word, one separator, one letter, an optional closing full stop: OFFER_C, offer-c, "Option: B."
+_WORD_LETTER = re.compile(r"\A\s*(?:offer|option|seller)\s*[_\-:#]\s*([A-Za-z])\s*\.?\s*\Z", re.I)
+
+
+def tidy_choice(raw: Any) -> Any:
+    """A "choice" (or "second") value with the separator spelling taken out: "OFFER_C" -> "C".
+    Any other value, a string or not, is returned untouched, so `normalize_choice` decides on it
+    exactly as before.
+
+    >>> tidy_choice("OFFER_C"), tidy_choice("option-b."), tidy_choice("Offer C"), tidy_choice("OFFER_AB")
+    ('C', 'B', 'Offer C', 'OFFER_AB')
+    """
+    if not isinstance(raw, str):
+        return raw
+    m = _WORD_LETTER.match(raw)
+    return m.group(1).upper() if m else raw
+
+
+def offer_letter(raw: Any) -> str:
+    """The offer letter named inside a move ({"counter": {"offer": ...}}, {"answer": {"offer": ...}},
+    an item of {"ask": [...]}), upper case. It is what the lab always computed, the text in upper
+    case without the word OFFER, plus the separator spelling: "OFFER_C" was "_C" (not a letter, so
+    the move was dropped) and is now "C". The caller still checks the result against the letters.
+
+    >>> offer_letter("c"), offer_letter("Offer C"), offer_letter("OFFER_C"), offer_letter("offer-b"), offer_letter("OFFER_AB")
+    ('C', 'C', 'C', 'B', '_AB')
+    """
+    t = str(raw).strip()
+    m = _WORD_LETTER.match(t)
+    return m.group(1).upper() if m else t.upper().replace("OFFER", "").strip()
+
+
+def choice_value(parsed: Any) -> Any:
+    """The value a decision reply gives for its first choice: the "choice" key, or, ONLY when the
+    reply has no "choice" key, the "first" key.
+
+    >>> choice_value({"choice": "A", "first": "B"}), choice_value({"first": "B", "second": "C"}), choice_value({"second": "C"})
+    ('A', 'B', None)
+    """
+    if not isinstance(parsed, dict):
+        return None
+    return parsed["choice"] if "choice" in parsed else parsed.get("first")
 
 
 def split(text: str | None) -> tuple[str, str]:

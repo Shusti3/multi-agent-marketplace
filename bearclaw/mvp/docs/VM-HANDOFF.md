@@ -522,6 +522,26 @@ No model call at all: `fees` (4.6, 8.4), `belief` (6.2), `equilibrium` without `
 A report of a partly finished run can be built with `python -m bcmvp.lab report runs/lab/<run>`. Its
 numbers come from the decisions that ran, so say that when quoting them.
 
+**Reading a paid run again with newer code (no new answers bought).** Starting the same command
+again on a finished run replays every call from the call cache and reads each reply with the code
+that is checked out now, so a reader that was widened after the run (docs/DEVIATIONS.md, row
+"RUN 2026-12-15": `OFFER_C`, `"first"`) applies to answers that were already paid for. Four things
+to know before doing it:
+
+1. The run folder is rebuilt, not patched: `decisions.jsonl`, `dialogues.jsonl` and `manifest.json`
+   are emptied at the start. Copy the folder first (`cp -r runs/lab/<run> runs/lab/<run>.paid`):
+   the copy keeps the manifest of the paid run (its budget summary, `stopped`, start and end time)
+   and the old reading, so unreadable replies can be counted before and after. The rows of the
+   rebuilt file still carry the tokens and USD of the original calls, with `cached: 1`.
+2. It still needs an armed gate, with a small arm. A run in which every decision is one call costs
+   nothing. A run with moves can make a few NEW calls: where a move was dropped only because of
+   its spelling (`"counter": {"offer": "OFFER_C", ...}`), the move is now carried out, the next
+   message differs, and that call was never bought. Calls that ended in a provider error were
+   never cached either and go out again.
+3. A run that its budget stopped is not only read again, it continues: the decisions that did
+   not run are bought now. Keep the config as it was (same `n_scenarios`, `samples`, models).
+4. Never start it while the same config is still running: the two would write the same folder.
+
 
 ### 7.6 Record: the settings prepared for Claude, GPT-6 and Gemini (not in any config)
 

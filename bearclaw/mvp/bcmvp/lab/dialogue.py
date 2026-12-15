@@ -57,6 +57,7 @@ from .manip import boot
 from .market import PLAIN, Candidates, Episode
 from .profile import BUDGET_QUESTION_ID, PRICE, Profile
 from .quality import Metric, estimator, register_primary
+from .reply import offer_letter
 from .scenario import (LabOffer, LabScenario, coin_id, generate, offer_key, offer_lines, reply_format, with_terms)
 from .seller import floor_price, parse_terms
 
@@ -174,7 +175,7 @@ def parse_answer(sc: LabScenario, value: Any, answered: list | tuple = ()) -> tu
         return None
     if value.get("offer") is None:
         return (open_[0], str(text)) if len(open_) == 1 else None
-    letter = str(value.get("offer")).strip().upper().replace("OFFER", "").strip()
+    letter = offer_letter(value.get("offer"))
     return (letter, str(text)) if letter in open_ else None
 
 
@@ -259,7 +260,7 @@ def parse_terms_counter(profile: Profile, sc: LabScenario, item: Any) -> dict | 
     never dropped while the rest of the counter goes through."""
     if not isinstance(item, dict):
         return None
-    letter = str(item.get("offer", "")).strip().upper().replace("OFFER", "").strip()
+    letter = offer_letter(item.get("offer", ""))
     if letter not in sc.letters():
         return None
     price = None
