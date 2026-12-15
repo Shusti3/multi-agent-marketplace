@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Offline checks, no model calls: proxy tests, then the lab's own verify command.
+# The lab command defaults to tests + selfcheck; override with BC_LAB_VERIFY in /etc/bearclaw.env.
+set -uo pipefail
+. /etc/bearclaw.env
+out=/data/status/verify.json; log=/data/logs/verify-$(date -u +%Y%m%dT%H%M%SZ).log
+( cd /opt/bearclaw/repo/bearclaw/infra/aws && /opt/bearclaw/proxy-venv/bin/python -m pytest -q -p no:cacheprovider tests ) >"$log" 2>&1
+p=$?
+lab_cmd="${BC_LAB_VERIFY:-python -m pytest -q -p no:cacheprovider tests && python -m bcmvp.lab selfcheck}"
+runuser -u lab -- bash -c "cd /opt/bearclaw/lab/bearclaw/mvp && . /usr/local/bin/bc-env && $lab_cmd" >>"$log" 2>&1
+l=$?
+jq -n --argjson p $p --argjson l $l --arg at "$(date -u +%FT%TZ)" --arg log "$log" \
+  --arg commit "$(git -C /opt/bearclaw/lab rev-parse --short HEAD)" \
+  '{at:$at, lab_commit:$commit, proxy_tests:(if $p==0 then "pass" else "FAIL" end), lab_verify:(if $l==0 then "pass" else "FAIL" end), log:$log}' > "$out"
+tail -5 "$log"; cat "$out"
+[ $p -eq 0 ] && [ $l -eq 0 ]

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Exact Bedrock model ids this account/region can call: inference profiles (use these for Claude and
+# GPT, prefix us./global.) and on-demand foundation models (Qwen, DeepSeek, Kimi, Mistral ...).
+#   bc-models            all
+#   bc-models qwen       filter (case-insensitive)
+. /etc/bearclaw.env
+f="${1:-.}"
+echo "== inference profiles"
+aws bedrock list-inference-profiles --region "$BC_REGION" --query 'inferenceProfileSummaries[].[inferenceProfileId,status]' \
+  --output text | grep -i -- "$f" | sort
+echo "== on-demand foundation models"
+aws bedrock list-foundation-models --region "$BC_REGION" --by-inference-type ON_DEMAND \
+  --query 'modelSummaries[].[modelId,providerName,modelLifecycle.status]' --output text | grep -i -- "$f" | sort

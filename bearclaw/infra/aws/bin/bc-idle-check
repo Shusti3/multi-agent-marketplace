@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Timer, every 5 min: stop the VM after BC_IDLE_MIN minutes with no bc-run job and no SSM/SSH login.
+# Stopping keeps the disk (results, cache); only the hourly compute charge ends. Start it again from
+# the console or `aws ec2 start-instances`.
+. /etc/bearclaw.env
+mkdir -p /run/bearclaw
+stamp=/run/bearclaw/last-active
+busy=0
+runuser -u lab -- tmux ls >/dev/null 2>&1 && busy=1
+pgrep -f ssm-session-worker >/dev/null && busy=1
+[ -n "$(who)" ] && busy=1
+[ -f /run/bearclaw/keep-awake ] && busy=1
+now=$(date +%s)
+if [ $busy -eq 1 ] || [ ! -f "$stamp" ]; then date +%s > "$stamp"; exit 0; fi
+idle=$(( (now - $(cat "$stamp")) / 60 ))
+if [ "$idle" -ge "${BC_IDLE_MIN:-90}" ]; then
+  logger -t bearclaw "idle ${idle} min: syncing and stopping"
+  /usr/local/bin/bc-sync || true
+  shutdown -h now
+fi

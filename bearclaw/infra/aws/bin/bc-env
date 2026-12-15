@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Source me:  . bc-env   (bc-run does it for you)
+# Exports what the lab's model entries need. Bedrock goes through the local proxy (no key on disk);
+# other providers' keys come from SSM Parameter Store /bearclaw/lab/<ENV_NAME> (SecureString),
+# e.g. /bearclaw/lab/GEMINI_API_KEY, /bearclaw/lab/AZURE_OPENAI_API_KEY, /bearclaw/lab/AZURE_OPENAI_BASE_URL.
+. /etc/bearclaw.env
+export AWS_REGION="$BC_REGION" AWS_DEFAULT_REGION="$BC_REGION"
+export BEDROCK_OPENAI_BASE_URL="http://127.0.0.1:8787/openai/v1"
+export BEDROCK_ANTHROPIC_BASE_URL="http://127.0.0.1:8787/anthropic"
+export BEDROCK_PROXY_KEY="not-a-secret-the-proxy-signs-with-the-vm-role"
+export GEMINI_OPENAI_BASE_URL="${GEMINI_OPENAI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai}"
+_bc_params="$(aws ssm get-parameters-by-path --path /bearclaw/lab/ --with-decryption --region "$BC_REGION" \
+  --query 'Parameters[].[Name,Value]' --output json 2>/dev/null || echo '[]')"
+while IFS=$'\t' read -r _n _v; do
+  [ -n "$_n" ] || continue
+  _k="${_n##*/}"
+  [[ "$_k" =~ ^[A-Z_][A-Z0-9_]*$ ]] && export "$_k=$_v"
+done < <(printf '%s' "$_bc_params" | jq -r '.[] | @tsv')
+unset _bc_params _n _v _k
+export PATH="/opt/bearclaw/lab-venv/bin:$PATH" VIRTUAL_ENV=/opt/bearclaw/lab-venv PYTHONPATH=.

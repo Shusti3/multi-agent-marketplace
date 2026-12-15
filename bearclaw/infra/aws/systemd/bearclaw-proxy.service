@@ -1,0 +1,16 @@
+[Unit]
+Description=BearClaw Bedrock signing proxy (127.0.0.1:8787)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=lab
+EnvironmentFile=/etc/bearclaw.env
+Environment=BC_PROXY_LOG=/var/log/bearclaw/proxy-usage.jsonl
+ExecStart=/bin/bash -c 'AWS_REGION="$BC_REGION" exec /opt/bearclaw/proxy-venv/bin/python /opt/bearclaw/repo/bearclaw/infra/aws/bedrock_proxy.py'
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

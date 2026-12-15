@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# One tiny real call per model through the proxy (or direct for Gemini/Azure) to prove access.
+#   bc-smoke openai:us.openai.gpt-6-sol anthropic:us.anthropic.claude-sonnet-5-5 openai:qwen.qwen3-32b-v1:0
+# Cost: a few hundred tokens per model. Prints status and the first words of each answer.
+. /usr/local/bin/bc-env
+rc=0
+for spec in "$@"; do
+  route="${spec%%:*}"; model="${spec#*:}"
+  if [ "$route" = anthropic ]; then
+    body=$(jq -n --arg m "$model" '{model:$m, max_tokens:20, messages:[{role:"user", content:"Reply with the word: ready"}]}')
+    resp=$(curl -sS -w '\n%{http_code}' "$BEDROCK_ANTHROPIC_BASE_URL/v1/messages" -H 'content-type: application/json' -d "$body")
+    text=$(printf '%s' "$resp" | sed '$d' | jq -r '.content[0].text // .message // .error.message // .' 2>/dev/null)
+  else
+    body=$(jq -n --arg m "$model" '{model:$m, max_completion_tokens:200, messages:[{role:"user", content:"Reply with the word: ready"}]}')
+    resp=$(curl -sS -w '\n%{http_code}' "$BEDROCK_OPENAI_BASE_URL/chat/completions" -H 'content-type: application/json' -d "$body")
+    text=$(printf '%s' "$resp" | sed '$d' | jq -r '.choices[0].message.content // .message // .error.message // .' 2>/dev/null)
+  fi
+  code=$(printf '%s' "$resp" | tail -1)
+  printf '%-8s %-60s %s  %s\n' "$route" "$model" "$code" "$(printf '%s' "$text" | tr '\n' ' ' | cut -c1-80)"
+  [ "$code" = 200 ] || rc=1
+done
+exit $rc
