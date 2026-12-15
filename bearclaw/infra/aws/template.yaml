@@ -31,7 +31,11 @@ Parameters:
     MaxValue: 500
   RepoUrl:
     Type: String
-    Default: https://github.com/Shusti3/multi-agent-marketplace.git
+    Default: git@github.com:Shusti3/bearclaw-lab.git
+    Description: >-
+      Private repo over SSH. The VM makes its own read-only deploy key at first boot (the private half
+      never leaves the VM) and publishes the public half to SSM /bearclaw/deploy/vm-public-key; add it
+      in GitHub > repo Settings > Deploy keys (read only). The VM retries the clone for 45 minutes.
   LabRef:
     Type: String
     Default: bearclaw/mvp
@@ -187,6 +191,10 @@ Resources:
                 Resource: "*"
                 Condition:
                   StringEquals: {kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"}
+              - Sid: PublishDeployPublicKey   # public half only; the private key stays on the VM disk
+                Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bearclaw/deploy/vm-public-key
               - Sid: SignalStack
                 Effect: Allow
                 Action: cloudformation:SignalResource
@@ -210,7 +218,7 @@ Resources:
   Runner:
     Type: AWS::EC2::Instance
     CreationPolicy:
-      ResourceSignal: {Count: 1, Timeout: PT40M}
+      ResourceSignal: {Count: 1, Timeout: PT90M}
     Properties:
       ImageId: !Ref AmiId
       InstanceType: !Ref InstanceType
@@ -245,7 +253,17 @@ Resources:
           ENV
           sed -i 's/^ *//' /etc/bearclaw.env
           rc=1
-          if git clone --filter=blob:none "${RepoUrl}" /opt/bearclaw/repo \
+          install -d -m 700 /root/.ssh
+          [ -f /root/.ssh/bearclaw_deploy ] || ssh-keygen -q -t ed25519 -N "" -C "bearclaw-lab-vm" -f /root/.ssh/bearclaw_deploy
+          aws ssm put-parameter --region ${AWS::Region} --name /bearclaw/deploy/vm-public-key --type String \
+            --overwrite --value "$(cat /root/.ssh/bearclaw_deploy.pub)"
+          export GIT_SSH_COMMAND="ssh -i /root/.ssh/bearclaw_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          for _ in $(seq 1 90); do
+            git clone -c core.sshCommand="$GIT_SSH_COMMAND" --filter=blob:none "${RepoUrl}" /opt/bearclaw/repo && break
+            echo "clone failed: add /bearclaw/deploy/vm-public-key as a read-only deploy key; retrying in 30 s"
+            rm -rf /opt/bearclaw/repo; sleep 30
+          done
+          if [ -d /opt/bearclaw/repo/.git ] \
              && git -C /opt/bearclaw/repo checkout -q "origin/${InfraRef}"; then
             bash /opt/bearclaw/repo/bearclaw/infra/aws/bootstrap.sh && rc=0
           fi

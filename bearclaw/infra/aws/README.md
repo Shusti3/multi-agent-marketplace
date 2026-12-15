@@ -69,6 +69,11 @@ aws cloudformation deploy --region us-east-1 --stack-name bearclaw-lab \
   --parameter-overrides AlertEmail=<email> MonthlyBudgetUSD=75
 ```
 
+While the stack is creating (the repo is private): the VM makes a read-only deploy key and puts
+its public half in SSM Parameter Store `/bearclaw/deploy/vm-public-key`. Copy that value into GitHub >
+`Shusti3/bearclaw-lab` > Settings > Deploy keys > Add (leave "Allow write access" off). The VM
+retries the clone every 30 s for 45 minutes, then the stack turns green.
+
 After the stack is up:
 1. Bedrock model access: open each model once in the Bedrock playground as an admin (first use of a
    Marketplace model subscribes the account; Anthropic asks a one-time use-case form). The VM role is
