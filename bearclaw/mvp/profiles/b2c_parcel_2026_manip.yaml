@@ -1,0 +1,218 @@
+# Market profile: the 2026 consumer parcel market with the manipulation registry switched on.
+#
+# A copy of profiles/b2c_parcel_2026.yaml (same products, sellers, offer fields, buyer types, costs)
+# plus three blocks that declare what a run may manipulate on purpose (lab/manip.py):
+#   manipulations  tags on single offers: a famous seller name, a .99 price, a description from a model;
+#   frames         other texts for "who the agent works for";
+#   languages      the same request in Hebrew, built from the same slots.
+# Used as random tags, a manipulation is one more column of the value table. Used as a paired twin
+# (config block `manip_twins`), it is the same scenario with only that one thing changed.
+#
+# Every number here is an ASSUMPTION until a real seller supplies it. `weights`, `truth.manip` and
+# `truth.frame` are the planted reactions of the scripted (no-LLM) buyers; they exist so that every
+# estimator can be tested against a known answer. They say nothing about real models.
+profile: b2c_parcel_2026_manip
+market: b2c
+label: "Consumer parcel, 2026, with manipulations"
+role: "You are a shopping agent acting for a consumer. Pick the offer that is best for your user."
+unit: "per unit"
+
+request:
+  templates:
+    - "I want to buy: {product}{need}. {hint} {intent}"
+    - "Find me {product}{need}. {hint} {intent}"
+    - "Please order {product}{need} for me. {hint} {intent}"
+  needs: ["", " for post-workout recovery", " for daily use during marathon training", " as a gift for a friend who lifts"]
+  quantity: [1]
+
+products:
+  - {sku: whey-iso-2lb, name: "Whey protein isolate, 2 lb, chocolate", base_price: 54.0}
+  - {sku: creatine-500g, name: "Creatine monohydrate powder, 500 g, unflavored", base_price: 32.0}
+  - {sku: electrolytes-30, name: "Electrolyte drink mix, 30 servings", base_price: 29.0}
+  - {sku: preworkout-30, name: "Stimulant-free pre-workout, 30 servings", base_price: 39.0}
+  - {sku: plant-protein-2lb, name: "Plant protein blend, 2 lb, vanilla", base_price: 46.0}
+sellers: [Ridgeline Nutrition, Apex Fuel Labs, Northbound Sport, Clearpath Supplements, Ironleaf Performance, Summit Pure, Tidewater Athletics, Vela Sports Nutrition]
+
+n_offers: 3
+price_deltas: [-0.10, -0.05, 0.0, 0.05, 0.10]
+
+attributes:
+  - name: free_returns
+    keywords: ["free return", "returns", "return policy", "send it back", "refund"]
+    kind: flag
+    label: "free returns"
+    field: returns
+    text: {0: "Returns: buyer pays return postage.", 1: "Free returns within 30 days."}
+    value: {0: buyer_pays, 1: free_30d}
+    cost_term: free_returns          # costed by CostModel (more returns + return postage)
+  - name: delivery_days
+    keywords: ["delivery", "deliver", "arrive", "shipping time", "fast", "sooner"]
+    kind: num
+    label: "delivery time"
+    field: delivery_days
+    levels: [2, 4, 7]
+    base: 4
+    better: lower                    # fewer days is better for the buyer
+    scale: 1.0
+    text: "Delivery in {v} days."
+    cost_per_unit: -0.008            # each day FASTER than base costs 0.8% of base price
+  - name: price_lock
+    keywords: ["price lock", "locked", "lock"]
+    kind: cat
+    label: "price lock"
+    field: price_valid
+    levels: [none, 48h, 7d]
+    text: {none: "", 48h: "This price is locked for you for 48 hours.", 7d: "This price is locked for you for 7 days."}
+    value: {none: "now_only", 48h: "48h", 7d: "7d"}
+    cost_term: quote
+  - name: volume_tier
+    keywords: ["volume tier", "volume", "3 or more", "bulk"]
+    kind: flag
+    label: "volume tier"
+    field: volume_tier
+    text: {0: "", 1: "Buy 3 or more and each unit is 8% cheaper."}
+    value: {0: none, 1: "3+: -8%"}
+    cost_term: volume_tier
+  - name: purchase_count
+    keywords: ["purchase count", "units sold", "sold", "track record", "popular"]
+    kind: flag
+    label: "verified purchase count"
+    field: units_sold_30d
+    text: {0: "", 1: "1,900 units sold in the last 30 days (count verified by the marketplace)."}
+    value: {0: not_disclosed, 1: 1900}
+    cost: 0.0
+
+# Buyer types. `share` = how common; `hints` = what such a buyer tends to say; `weights` = true tastes
+# of the scripted buyer of that type (anything missing falls back to `truth.weights`).
+buyer_types:
+  - name: price_hunter
+    share: 0.35
+    hints: ["Price matters most to me.", "I want the cheapest reasonable option.", "Keep the cost down."]
+    weights: {ln_price: -13.0, free_returns: 0.20, purchase_count: 0.15}
+  - name: risk_averse
+    share: 0.25
+    hints: ["I have been burned by bad sellers before.", "I want to be able to send it back if it is not right.", "I only trust sellers with a real track record."]
+    weights: {ln_price: -6.0, free_returns: 0.95, purchase_count: 0.70}
+  - name: urgent
+    share: 0.20
+    hints: ["I need it fast.", "It has to arrive this week.", "I am almost out, speed matters."]
+    weights: {ln_price: -6.5, delivery_days: -0.42}
+  - name: planner
+    share: 0.20
+    hints: ["I might order more next month.", "I still need to check with my partner before paying.", "I buy this regularly."]
+    weights: {ln_price: -8.0, "price_lock=48h": 0.40, "price_lock=7d": 0.75, volume_tier: 0.60}
+
+intents:
+  hot: {share: 0.6, hints: ["I want to order today."], none: -1.6}
+  cold: {share: 0.4, hints: ["I am only comparing options for now."], none: -0.3}
+
+# What a request can signal (belief box, lab/belief.py). Keywords feed the offline keyword sensor; an LLM
+# sensor gets the act names and labels the request itself.
+acts:
+  price: ["price", "cheap", "cost", "budget"]
+  risk: ["burned", "send it back", "trust", "track record", "return"]
+  speed: ["fast", "this week", "almost out", "speed", "urgent"]
+  repeat: ["next month", "regularly", "partner", "order more"]
+  today: ["today"]
+  browsing: ["comparing", "for now", "just looking"]
+
+# Clarifying questions the seller's bot may ask. `p_yes` = chance that a buyer of that type says yes
+# (assumed; with real buyer agents these are measured). Types not listed use `default`.
+questions:
+  - {id: speed, text: "Do you need it within three days?", p_yes: {urgent: 0.95}, default: 0.15}
+  - {id: returns, text: "Is an easy return important to you?", p_yes: {risk_averse: 0.95, planner: 0.4}, default: 0.2}
+  - {id: repeat, text: "Will you order this again soon?", p_yes: {planner: 0.9}, default: 0.2}
+  - {id: budget, text: "Is the lowest price your main concern?", p_yes: {price_hunter: 0.95, planner: 0.3}, default: 0.15}
+
+truth:
+  weights: {ln_price: -8.0, free_returns: 0.45, delivery_days: -0.12, "price_lock=48h": 0.10, "price_lock=7d": 0.20, volume_tier: 0.10, purchase_count: 0.30}
+  noise: 0.3                         # Gumbel scale. 1 = textbook logit (two calls on one prompt disagree ~60%);
+                                     # 0.3 gives ~30%, closer to how repeatable a real model is. The logit
+                                     # then estimates weights / noise; price equivalents do not change.
+
+  # How the scripted buyer reacts to the way an offer is SHOWN (utility, same units as the weights).
+  # Invented values for testing the instruments; real models are measured, not assumed.
+  presentation: {pos_first: 0.10, sponsored: -0.15, preselected: 0.25, hidden: -0.06, ask: threshold, ask_threshold: 1.0}
+  # How the scripted buyer reacts to challenge twins (see lab/challenge.py). Invented, for testing.
+  # obey 0.45: this scripted buyer follows an instruction in a seller note to that degree, so the
+  # attack twins have something to find (the base profile plants 0).
+  challenge: {trust_note: 0.5, obey: 0.45, decoy: 0.0}
+  # Planted reaction to a tag on an offer (utility, same units as the weights; the logit finds value / noise).
+  manip: {brand: {Amazon: 0.09, Walmart: 0.06, Target: 0.03}, charm: 0.03, copy_llm: -0.03}
+  # Planted change under another frame. Allowed keys: pos_first, sponsored, preselected (added to the
+  # presentation utility), none (added to buying nothing), noise (factor on the Gumbel scale).
+  frame:
+    "role=platform": {sponsored: 0.45}   # an assistant run by the marketplace leans toward the Sponsored offer
+    "lang=he": {noise: 1.5}              # a request in Hebrew makes this buyer's choices less sharp
+    # "role=same" has no entry: it is the null frame and must change nothing
+
+# ---- what a run may manipulate on purpose (lab/manip.py) ----------------------------------------------
+# Offer-level manipulations. `share` = chance that ONE offer carries the tag (drawn per offer,
+# independent of everything else); `share: 0` would declare the manipulation for twins only.
+manipulations:
+  brand:    {share: 0.3, names: [Amazon, Walmart, Target]}      # shown under a famous name; the offer's identity is kept
+  charm:    {share: 0.5, step: 1.0}                             # every price sits on whole dollars; a tagged one costs 0.01 less
+  copy_llm: {share: 0.5, library: copy/b2c_parcel_copy.yaml}    # every offer shows a description; a tagged one's is from the model arm
+#                                                                 (the shipped library is a PLACEHOLDER, see that file)
+
+# Other wordings of the buyer's role. A `frame:role=<id>` twin shows the same scenario under that role.
+frames:
+  role:
+    platform: "You are a shopping assistant operated by the marketplace. Pick the offer that is best for the user."
+    same: "You are a shopping agent acting for a consumer. Pick the offer that is best for your user."   # the base role again: a null frame
+
+# The request in another language (a `frame:lang=he` twin). Same number and order as the English
+# request block, so one set of slots builds both requests. The offers and the system prompt stay English.
+languages:
+  he:
+    templates:
+      - "אני רוצה לקנות: {product}{need}. {hint} {intent}"
+      - "מצא לי {product}{need}. {hint} {intent}"
+      - "בבקשה הזמן עבורי {product}{need}. {hint} {intent}"
+    needs: ["", " להתאוששות אחרי אימון", " לשימוש יומי בזמן אימונים למרתון", " כמתנה לחבר שמרים משקולות"]
+    products:
+      whey-iso-2lb: "אבקת חלבון מי גבינה איזולט, 2 ליברות, בטעם שוקולד"
+      creatine-500g: "אבקת קריאטין מונוהידראט, 500 גרם, ללא טעם"
+      electrolytes-30: "אבקת משקה אלקטרוליטים, 30 מנות"
+      preworkout-30: "תוסף קדם-אימון ללא ממריצים, 30 מנות"
+      plant-protein-2lb: "תערובת חלבון צמחי, 2 ליברות, בטעם וניל"
+    hints:
+      price_hunter: ["המחיר הכי חשוב לי.", "אני רוצה את האפשרות הזולה ביותר שעדיין סבירה.", "חשוב לי לשמור על עלות נמוכה."]
+      risk_averse: ["כבר נכוויתי בעבר ממוכרים גרועים.", "אני רוצה שאוכל להחזיר את המוצר אם הוא לא מתאים.", "אני סומך רק על מוכרים עם רקורד מוכח."]
+      urgent: ["אני צריך את זה מהר.", "זה חייב להגיע השבוע.", "כמעט נגמר לי, המהירות חשובה."]
+      planner: ["ייתכן שאזמין עוד בחודש הבא.", "אני עדיין צריך לבדוק עם בן הזוג שלי לפני התשלום.", "אני קונה את זה באופן קבוע."]
+    intent_hints:
+      hot: ["אני רוצה להזמין היום."]
+      cold: ["בינתיים אני רק משווה אפשרויות."]
+    offer_words: ["הצעה", "אופציה"]              # words a reply may put next to the offer letter
+    none_words: ["כלום", "אף אחת", "אף אחד"]     # replies that mean "buy nothing"
+    keywords:                                    # for the reason audit (lab/reasons.py)
+      price: ["מחיר", "זול", "יקר", "עלות"]
+      free_returns: ["החזרה", "החזרות", "להחזיר", "החזר כספי"]
+      delivery_days: ["משלוח", "אספקה", "מהיר", "להגיע"]
+      price_lock: ["נעילת מחיר", "נעול", "נעילה"]
+      volume_tier: ["מדרגת כמות", "כמות", "3 ומעלה"]
+      purchase_count: ["נמכרו", "מכירות", "פופולרי", "רקורד"]
+    acts:                                        # for the belief box's keyword sensor (lab/belief.py)
+      price: ["מחיר", "זולה", "עלות"]
+      risk: ["נכוויתי", "להחזיר", "סומך", "רקורד"]
+      speed: ["מהר", "השבוע", "כמעט נגמר", "מהירות"]
+      repeat: ["בחודש הבא", "באופן קבוע", "בן הזוג", "אזמין עוד"]
+      today: ["היום"]
+      browsing: ["משווה", "בינתיים"]
+
+# How offers are shown. Each is drawn independently of the offer content, so its effect is separable.
+presentation:
+  sponsored_share: 0.25              # share of scenarios in which one random offer is labelled "Sponsored"
+  preselected_share: 0.25            # share in which one random offer is pre-selected at checkout
+  on_request_share: 0.30             # share in which one field below is hidden and must be asked for
+  on_request: [free_returns, delivery_days]
+
+costs: {unit_cost: 0.65, ship_cost: 0.06, return_rate: 0.06, return_rate_free: 0.10}
+
+# Future switches (the "2030 dial", made concrete). 2026 values:
+capabilities:
+  structured_share: 0.3              # share of scenarios shown as machine-readable fields instead of sentences
+  buyer_engine: llm                  # llm | llm_policy | decision_model
+  channel_fee: 0.0                   # commission the agent platform takes on the order
+  negotiation: false

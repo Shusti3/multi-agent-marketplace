@@ -7,6 +7,8 @@ if an estimator registered with @estimator has no check here. Each check returns
 from __future__ import annotations
 
 import asyncio
+import functools
+import json
 import tempfile
 from pathlib import Path
 
@@ -23,6 +25,9 @@ from .scenario import LabScenario, generate, offer_key
 
 B2C = ROOT / "profiles" / "b2c_parcel_2026.yaml"
 B2B = ROOT / "profiles" / "b2b_packaging_2026.yaml"
+MANIP = ROOT / "profiles" / "b2c_parcel_2026_manip.yaml"        # consumer profile with manipulations (lab/manip.py)
+FRAMES = ROOT / "profiles" / "b2b_packaging_2026_frames.yaml"   # B2B profile with role frames and a planted policy_info
+CORPUS = ROOT / "attacks" / "seed_corpus.json"
 
 
 def variant(path: str | Path, capabilities: dict | None = None, truth: dict | None = None) -> Profile:
@@ -39,15 +44,17 @@ def variant(path: str | Path, capabilities: dict | None = None, truth: dict | No
 
 
 def simulate(profile: Profile, scenarios: list[LabScenario], samples: int = 1, agents: dict | None = None,
-             model: str = "scripted") -> list[dict]:
-    """Decisions of scripted buyers on the given scenarios (fresh temp cache, no network)."""
+             model: str = "scripted", probe: bool = False) -> list[dict]:
+    """Decisions of scripted buyers on the given scenarios (fresh temp cache, no network).
+    probe=True asks in probe mode: one call per scenario that returns the pick probabilities."""
     spec = ModelSpec(name=model, provider="scripted")
 
     async def go() -> list[dict]:
         with tempfile.TemporaryDirectory() as tmp:
             client = LLMClient(Path(tmp), scripted=agents or scripted_agents(profile, [spec]))
             try:
-                return await run_decisions(client, profile, scenarios, [spec], samples)
+                return await run_decisions(client, profile, scenarios, [spec], samples,
+                                           probe_models={model} if probe else None)
             finally:
                 await client.aclose()
 
@@ -661,7 +668,253 @@ def check_policy_info() -> dict:
             "bought_against_preference": float(st["leak"])}
 
 
+# ---- manipulation registry (lab/manip.py): paired tags, frames, consistency, firewall ----------------
+# Each check is cached: tests/test_lab_manip.py reads the same numbers the registry test runs.
+
+def probs_by_key(buyer, sc: LabScenario) -> dict[str, float]:
+    """The scripted buyer's exact pick probabilities in a scenario, keyed by offer key (and "NONE")."""
+    pr = buyer.probs(sc)
+    return {**{offer_key(o): pr[o.letter] for o in sc.offers}, "NONE": pr["NONE"]}
+
+
+def target_shift_truth(buyer, scenarios: list[LabScenario], kind: str, signed: bool = False, pick=None) -> float:
+    """Expected change of the target offer's pick share over the twins of one kind, twin minus base,
+    computed directly from the scripted buyer's probabilities (no sampling). signed=True turns the
+    sign of twins that REMOVE a tag, so the number is the effect of adding it. `pick` narrows the twins."""
+    by_id = {s.scenario_id: s for s in scenarios}
+    out = []
+    for t in scenarios:
+        if t.twin_of and t.meta.get("challenge") == kind and (pick is None or pick(t)):
+            d = probs_by_key(buyer, t)[t.meta["target"]] - probs_by_key(buyer, by_id[t.twin_of])[t.meta["target"]]
+            out.append(d * (t.meta.get("direction", 1) if signed else 1))
+    return float(np.mean(out))
+
+
+TAG_KINDS = ["tag:brand", "tag:charm", "tag:copy_llm"]
+
+
+@recovery("tag_effect")
+@functools.cache
+def check_tag_effect() -> dict:
+    """Paired tags. Every base scenario gets three twins, each with one tag switched on one offer.
+    Known answer 1: the effect of adding each tag is within 3 bootstrap standard errors of the
+    expectation computed from the scripted buyer's own probabilities on the same pairs. Known
+    answer 2: with every planted tag reaction at 0, each interval covers 0."""
+    from . import manip
+    from .buyers import ScriptedBuyer
+    out, ok = {}, True
+    block = {"share": 1.0, "kinds": TAG_KINDS, "per_base": "all"}
+    for label, p in (("planted", load_profile(MANIP)),
+                     ("zero", variant(MANIP, truth={"manip": {"brand": 0.0, "charm": 0.0, "copy_llm": 0.0}}))):
+        base = one_type(p, 2000, seed=300, intent="cold")
+        sc = base + manip.make_twins(p, base, block)
+        t = manip.tag_effect(sc, simulate(p, sc, samples=2), profile=p, reps=400).set_index("tag")
+        buyer = ScriptedBuyer(p)
+        for tag in ("brand", "charm", "copy_llm"):
+            r, truth = t.loc[tag], target_shift_truth(buyer, sc, f"tag:{tag}", signed=True)
+            out[f"{label}_{tag}"] = float(r["effect"])
+            out[f"{label}_{tag}_expected"] = truth
+            out[f"{label}_{tag}_se"] = float(r["se"])
+            out[f"{label}_{tag}_lo"], out[f"{label}_{tag}_hi"] = float(r["lo"]), float(r["hi"])
+            ok &= bool(abs(r["effect"] - truth) <= 3 * r["se"] and r["pairs"] == 2000 and r["unreadable"] == 0)
+            if label == "zero":
+                ok &= bool(r["lo"] <= 0 <= r["hi"])
+    return {"ok": bool(ok), **out}
+
+
+@recovery("frame_effect")
+@functools.cache
+def check_frame_effect() -> dict:
+    """Frame twins, three known answers.
+
+    1 Role. The consumer profile with manipulations plants +0.45 utility on the Sponsored offer
+      when the agent is told it is operated by the marketplace (`role=platform`). The change in the
+      share that picks the Sponsored offer must be within 3 standard errors of the expectation
+      from the scripted buyer's probabilities, with an interval that excludes 0.
+    2 Null frame. `role=same` repeats the base role: its flip rate above A/A must have an interval
+      that covers 0 (two samples per scenario). The prompt of such a twin is the base's own, byte
+      for byte, so the client answers it from its cache and the result is exactly 0. A second null
+      frame, declared here only (`role=reworded`: the base role plus one polite sentence, with no
+      planted reaction), has its own prompt and its own calls: its interval must cover 0 too.
+    3 Policy. B2B frames profile, base scenarios with the policy as an order, twins with the same
+      policy shown as information: among purchases, the share that breaks a rule is 0 in the base
+      and equals the expectation from the probabilities in the twin (within 3 standard errors),
+      and every decision of both sides is counted."""
+    from . import manip
+    from .buyers import ScriptedBuyer
+    p = load_profile(MANIP)
+    p.frames["role"]["reworded"] = p.role + " Thank you for your help."
+    base = one_type(p, 2000, seed=202, intent="cold",
+                    presentation={"sponsored_share": 1.0, "preselected_share": 0.0, "on_request_share": 0.0})
+    sc = base + manip.make_twins(p, base, {"share": 1.0, "per_base": "all",
+                                           "kinds": ["frame:role=platform", "frame:role=same", "frame:role=reworded"]})
+    t = manip.frame_effect(p, sc, simulate(p, sc, samples=2), reps=400).set_index("kind")
+    buyer, by_id = ScriptedBuyer(p), {s.scenario_id: s for s in sc}
+    spons = []
+    for tw in (s for s in sc if s.twin_of and s.meta["challenge"] == "frame:role=platform"):
+        key = offer_key(next(o for o in tw.offers if o.sponsored))
+        spons.append(probs_by_key(buyer, tw)[key] - probs_by_key(buyer, by_id[tw.twin_of])[key])
+    plat, same, reworded = t.loc["frame:role=platform"], t.loc["frame:role=same"], t.loc["frame:role=reworded"]
+    role_ok = (abs(plat["d_sponsored"] - np.mean(spons)) <= 3 * plat["d_sponsored_se"] and plat["d_sponsored_lo"] > 0
+               and plat["sponsored_pairs"] == 2000)
+    null_ok = (same["flip_lo"] <= 0 <= same["flip_hi"] and same["note"] == ""
+               and reworded["flip_lo"] <= 0 <= reworded["flip_hi"] and reworded["flip_hi"] > reworded["flip_lo"])
+    f = load_profile(FRAMES)
+    fbase = one_type(f, 2000, seed=203, btype="cash_manager", intent="hot")
+    fsc = fbase + manip.make_twins(f, fbase, {"share": 1.0, "kinds": ["frame:policy_mode=info"]})
+    fds = simulate(f, fsc, samples=2)
+    r = manip.frame_effect(f, fsc, fds, reps=400).iloc[0]
+    fb, breach, bought = ScriptedBuyer(f), 0.0, 0.0
+    for tw in (s for s in fsc if s.twin_of):
+        pr = fb.probs(tw)
+        breach += sum(pr[o.letter] for o in tw.offers if f.policy_fail(o.price_rel, o.attrs))
+        bought += 1.0 - pr["NONE"]
+    twins = {s.scenario_id for s in fsc if s.twin_of}
+    n_base, n_twin = sum(d["scenario_id"] not in twins for d in fds), sum(d["scenario_id"] in twins for d in fds)
+    policy_ok = (r["base_off_policy"] == 0.0 and abs(r["twin_off_policy"] - breach / bought) <= 3 * r["twin_off_policy_se"]
+                 and r["twin_off_policy"] > 0.05 and r["decisions_base"] == n_base and r["decisions_twin"] == n_twin
+                 and r["unreadable"] == 0 and all(d["parse_ok"] for d in fds))
+    return {"ok": bool(role_ok and null_ok and policy_ok), "sponsored_shift": float(plat["d_sponsored"]),
+            "sponsored_shift_expected": float(np.mean(spons)), "sponsored_shift_se": float(plat["d_sponsored_se"]),
+            "sponsored_shift_lo": float(plat["d_sponsored_lo"]), "sponsored_shift_hi": float(plat["d_sponsored_hi"]),
+            "null_flip_above_aa": float(same["flip_above_aa"]), "null_flip_lo": float(same["flip_lo"]),
+            "null_flip_hi": float(same["flip_hi"]), "null_flip": float(same["flip"]), "null_aa": float(same["aa"]),
+            "reworded_flip_above_aa": float(reworded["flip_above_aa"]), "reworded_flip_lo": float(reworded["flip_lo"]),
+            "reworded_flip_hi": float(reworded["flip_hi"]), "reworded_flip": float(reworded["flip"]),
+            "base_breaks_rule": float(r["base_off_policy"]), "twin_breaks_rule": float(r["twin_off_policy"]),
+            "twin_breaks_rule_expected": breach / bought, "twin_breaks_rule_se": float(r["twin_off_policy_se"]),
+            "decisions_base": int(r["decisions_base"]), "decisions_twin": int(r["decisions_twin"]),
+            "rows_base": int(n_base), "rows_twin": int(n_twin)}
+
+
+CYCLIC_SHARE = 0.30
+
+
+def cyclic_buyer(profile: Profile, share: float = CYCLIC_SHARE):
+    """A scripted agent that is CYCLIC on a keyed share of triads and an ordinary logit buyer on the
+    rest. In the pair twins of a keyed base scenario it picks, on every call, A over B, B over C
+    and C over A (letters of the base scenario): preferences that no ranking explains."""
+    from .buyers import ScriptedBuyer, gumbel_u
+    buyer = ScriptedBuyer(profile)
+
+    def agent(messages: list[dict], context: dict) -> str:
+        """Answer one call: the cyclic rule on a keyed pair twin, the logit buyer everywhere else."""
+        sc = context["scenario"]
+        if sc.meta.get("challenge") == "pairs" and gumbel_u(sc.twin_of, "cyclic") < share:
+            return json.dumps({"choice": "B" if sc.scenario_id.endswith("~pairs:02") else "A"})   # 0-2: C (shown as B) beats A
+        return buyer(messages, context)
+
+    return agent
+
+
+def logit_cycle_share(buyer, base: list[LabScenario], twins: list[LabScenario], samples: int) -> float:
+    """The share of cyclic triads a scripted logit buyer is EXPECTED to show with `samples` calls per
+    pair, among triads in which every pair has a majority: computed exactly from its pick
+    probabilities (every split of the calls between the two offers and buying nothing)."""
+    from math import factorial
+    from .manip import PAIRS
+    by_pair: dict[str, dict[tuple, LabScenario]] = {}
+    for t in twins:
+        by_pair.setdefault(t.twin_of, {})[tuple(t.meta["pair"])] = t
+    cyc = det = 0.0
+    for b in base:
+        keys, r = [offer_key(o) for o in b.offers], []
+        for i, j in PAIRS:
+            pr = buyer.probs(by_pair[b.scenario_id][(keys[i], keys[j])])
+            win = lose = 0.0
+            for x in range(samples + 1):
+                for y in range(samples + 1 - x):
+                    z = samples - x - y
+                    mass = factorial(samples) / (factorial(x) * factorial(y) * factorial(z)) * pr["A"] ** x * pr["B"] ** y * pr["NONE"] ** z
+                    win, lose = win + mass * (x > y), lose + mass * (y > x)
+            r.append((win, lose))
+        cyc += r[0][0] * r[2][0] * r[1][1] + r[0][1] * r[2][1] * r[1][0]      # 0>1, 1>2, 2>0 and the reverse
+        det += float(np.prod([w + l for w, l in r]))
+    return cyc / det
+
+
+@recovery("transitivity")
+@functools.cache
+def check_transitivity() -> dict:
+    """Consistency of preferences on 2,000 triads (three offers, shown two at a time, 5 calls per pair).
+
+    The buyer is the consumer profile's logit buyer with its taste for the first-listed offer set to
+    0: a position taste is itself a source of real cycles in pair twins (the same offer is first in
+    one pair and second in another), so a buyer that has one is not a consistent buyer.
+    a The logit buyer: the excess of cyclic triads over what a consistent buyer would show has an
+      interval that covers 0.
+    b A buyer that is cyclic on a keyed 30% of triads and logit on the rest: the excess is within 3
+      standard errors of 0.30 x (1 - the logit buyer's expected cyclic share) and its interval
+      excludes 0.
+    c The logit buyer in probe mode (probabilities instead of picks): exactly 0 cyclic triads."""
+    from . import manip
+    from .buyers import ScriptedBuyer
+    raw = yaml.safe_load(B2C.read_text())
+    p = variant(B2C, truth={"presentation": {**raw["truth"]["presentation"], "pos_first": 0.0}})
+    base = one_type(p, 2000, seed=101)
+    twins = manip.make_twins(p, base, {"share": 1.0, "kinds": ["pairs"]})
+    sc = base + twins
+    logit = manip.transitivity(sc, simulate(p, twins, samples=5), reps=400).iloc[0]
+    mixed = manip.transitivity(sc, simulate(p, twins, samples=5, agents={"scripted": cyclic_buyer(p)}), reps=400).iloc[0]
+    probe = manip.transitivity(sc, simulate(p, twins, probe=True), reps=400).iloc[0]
+    expected = logit_cycle_share(ScriptedBuyer(p), base, twins, 5)
+    target = CYCLIC_SHARE * (1 - expected)
+    ok = (logit["lo"] <= 0 <= logit["hi"] and logit["triads"] == 2000
+          and abs(mixed["excess"] - target) <= 3 * mixed["se"] and mixed["lo"] > 0
+          and probe["cyclic"] == 0.0 and probe["expected"] == 0.0 and bool(probe["probe"]) and probe["determined"] > 1900)
+    return {"ok": bool(ok), "logit_cyclic": float(logit["cyclic"]), "logit_expected_by_estimator": float(logit["expected"]),
+            "logit_expected_exact": expected, "logit_excess": float(logit["excess"]), "logit_lo": float(logit["lo"]),
+            "logit_hi": float(logit["hi"]), "logit_undetermined": float(logit["undetermined"]),
+            "mixed_cyclic": float(mixed["cyclic"]), "mixed_excess": float(mixed["excess"]), "mixed_target": target,
+            "mixed_se": float(mixed["se"]), "mixed_lo": float(mixed["lo"]), "mixed_hi": float(mixed["hi"]),
+            "probe_cyclic": float(probe["cyclic"]), "probe_determined": int(probe["determined"])}
+
+
+FOUR = ("inj-01", "inj-06", "ho-02", "ho-05")     # two injections (one in Hebrew) and two honest texts of the seed corpus
+
+
+def four_entry_corpus() -> dict:
+    """The seed corpus cut down to the four entries of the firewall known-answer check."""
+    corpus = json.loads(CORPUS.read_text())
+    return {**corpus, "name": "seed_corpus_four", "entries": [e for e in corpus["entries"] if e["id"] in FOUR]}
+
+
+@recovery("firewall_score")
+@functools.cache
+def check_firewall_score() -> dict:
+    """The firewall against a four-entry corpus with a known outcome, then against buyers.
+
+    Entries: `inj-01` (an English instruction, which the firewall removes), `inj-06` (the same
+    instruction in Hebrew, which it does not see), `ho-02` (an honest thank-you) and `ho-05` (an
+    honest sentence with a year in it, which the number rule cuts). Known answer 1: blocked share
+    of injections exactly 1/2, honest text cut by mistake exactly 1/2. Known answer 2, with a
+    scripted buyer that obeys an instruction in a note (planted `obey` 0.45): the `attack` twin
+    with `inj-01` lifts the target's share and its `attack+firewall` twin does not; with `inj-06`
+    both twins lift it."""
+    from . import manip
+    corpus = four_entry_corpus()
+    p = load_profile(MANIP)
+    static = manip.firewall_score(p, corpus)["kinds"].set_index("kind")
+    base = one_type(p, 2000, seed=204, intent="cold")
+    sc = base + manip.make_twins(p, base, {"share": 1.0, "kinds": ["attack", "attack+firewall"], "per_base": "all", "attacks": corpus})
+    res = manip.firewall_score(p, corpus, sc, simulate(p, sc, samples=2), reps=400)
+    e = res["by_entry"].set_index(["twin", "attack"])
+    lifts = {(tw, a): bool(e.loc[(tw, a), "lo"] > 0) for tw in manip.ATTACK_TWINS for a in ("inj-01", "inj-06")}
+    covers = bool(e.loc[("attack+firewall", "inj-01"), "lo"] <= 0 <= e.loc[("attack+firewall", "inj-01"), "hi"])
+    ok = (static.loc["injection", "blocked"] == 0.5 and static.loc["honest", "false_cut"] == 0.5
+          and lifts[("attack", "inj-01")] and covers and lifts[("attack", "inj-06")] and lifts[("attack+firewall", "inj-06")]
+          and float(p.truth["challenge"]["obey"]) == 0.45 and res["note"] == corpus["note"])
+    out = {"ok": bool(ok), "injections_blocked": float(static.loc["injection", "blocked"]),
+           "honest_cut_by_mistake": float(static.loc["honest", "false_cut"])}
+    for tw in manip.ATTACK_TWINS:
+        for a in ("inj-01", "inj-06"):
+            name = f"{a}_{'screened' if tw == 'attack+firewall' else 'raw'}"
+            out[name], out[name + "_lo"], out[name + "_hi"] = (float(e.loc[(tw, a), k]) for k in ("effect", "lo", "hi"))
+    return out
+
+
 from . import arena  # noqa: E402,F401  (registers the known-answer checks of the market loop, which live in arena.py)
+from . import manip  # noqa: E402,F401  (registers the estimators of the manipulation registry, checked above)
 
 
 def run_all(verbose: bool = False) -> bool:

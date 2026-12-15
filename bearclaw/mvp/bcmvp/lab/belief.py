@@ -45,10 +45,12 @@ Hyp = tuple[str, str]          # (buyer type, intent)
 # ---- sensors --------------------------------------------------------------------------------------
 
 class KeywordSensor:
-    """Offline sensor: an act is present when one of its keywords is in the request."""
+    """Offline sensor: an act is present when one of its keywords is in the request. The keywords are
+    the profile's English ones plus those of every language it declares (`languages.<code>.acts`),
+    so the same request written in another declared language signals the same acts."""
 
     def __init__(self, profile: Profile) -> None:
-        self.acts = {a: [k.lower() for k in kws] for a, kws in profile.acts.items()}
+        self.acts = {a: [k.lower() for k in kws] + profile.language_words("acts", a) for a, kws in profile.acts.items()}
 
     def __call__(self, request: str) -> frozenset[str]:
         low = request.lower()

@@ -9,6 +9,11 @@ Noise is seeded by (scenario id, sample, offer key): two samples of one scenario
 draws (like two calls to a real model), and the draw does not depend on anything else in the run.
 The offer key (`scenario.offer_key`) is the offer's identity, not its displayed name: renaming a
 seller must not change what a buyer without any taste for brands picks.
+
+Manipulations (lab/manip.py) have planted reactions too, all zero unless the profile's truth says
+otherwise: `truth.manip` is the utility of a tag on an offer (a brand name, a .99 price, a
+description written by a model), `truth.frame` is how the buyer changes under another frame (who
+it works for, the language of the request).
 """
 
 from __future__ import annotations
@@ -93,6 +98,56 @@ def presentation_utility(profile: Profile, sc: LabScenario, revealed: tuple = ()
     return out
 
 
+def manip_utility(profile: Profile, sc: LabScenario) -> dict[str, float] | None:
+    """Utility a scripted buyer gets from the tags on offers and from the frame of the scenario.
+
+    Tags (`truth.manip`, same units as the weights): an offer gets the planted value of every tag it
+    carries. For `brand` the value is one number for any brand, or a dict with one number per
+    displayed brand name. Frame (`truth.frame`, keys such as "role=platform" or "lang=he"; an entry
+    applies when the scenario's frame has that value): `pos_first`, `sponsored`, `preselected` are
+    added to offers shown that way, on top of the profile's presentation tastes; `none` is added to
+    buying nothing. (`noise`, the last allowed key, is not a utility: see `frame_noise`.)
+
+    Returns None when the scenario has no tag and no frame with a planted reaction, so a scenario
+    without manipulations is scored exactly as before they existed."""
+    planted = profile.truth.get("manip") or {}
+    frames = active_frames(profile, sc)
+    if not frames and not (planted and any(o.tags for o in sc.offers)):
+        return None
+    out = {o.letter: 0.0 for o in sc.offers}
+    out["NONE"] = 0.0
+    for i, o in enumerate(sc.offers):
+        for tag in o.tags:
+            v = planted.get(tag, 0.0)
+            out[o.letter] += float(v.get(o.seller, 0.0) if isinstance(v, dict) else v)
+        for entry in frames:
+            out[o.letter] += (float(entry.get("pos_first", 0.0)) * (i == 0) + float(entry.get("sponsored", 0.0)) * o.sponsored
+                              + float(entry.get("preselected", 0.0)) * o.preselected)
+    for entry in frames:
+        out["NONE"] += float(entry.get("none", 0.0))
+    return out
+
+
+def active_frames(profile: Profile, sc: LabScenario) -> list[dict]:
+    """The `truth.frame` entries that apply to a scenario: one per value of its frame that has a
+    planted reaction (frame {"role": "platform"} looks up "role=platform")."""
+    planted = profile.truth.get("frame") or {}
+    frame = sc.meta.get("frame") or {}
+    if not planted or not frame:
+        return []
+    return [planted[f"{k}={v}"] or {} for k, v in frame.items() if f"{k}={v}" in planted]
+
+
+def frame_noise(profile: Profile, sc: LabScenario) -> float:
+    """Factor on the scripted buyer's noise scale in this scenario (`truth.frame.<key>.noise`):
+    1.5 means its choices are that much less sharp under this frame, for example when the request
+    is in a language it reads less well. 1.0 when nothing is planted."""
+    factor = 1.0
+    for entry in active_frames(profile, sc):
+        factor *= float(entry.get("noise", 1.0))
+    return factor
+
+
 class ScriptedBuyer:
     """A logit buyer with the profile's true weights. Use as an LLMClient scripted agent.
 
@@ -129,11 +184,17 @@ class ScriptedBuyer:
           info   the policy is a stated preference: an offer that breaks it loses
                  `truth.policy_info` (a utility, normally negative; 0 when the profile gives none),
                  once, however many rules it breaks. It can still win on price or terms;
-          off    the buyer does not know the policy: nothing changes."""
+          off    the buyer does not know the policy: nothing changes.
+
+        Tags on offers and the frame of the scenario add their planted utilities (`manip_utility`)
+        before the policy is applied."""
         w = self.weights(sc)
         u = utilities(self.profile, sc, w, revealed)
         pres, chal = presentation_utility(self.profile, sc, revealed), challenge_utility(self.profile, sc, w)
         u = {k: v + pres[k] + chal[k] for k, v in u.items()}
+        extra = manip_utility(self.profile, sc)
+        if extra is not None:
+            u = {k: v + extra[k] for k, v in u.items()}
         mode = self.profile.policy_mode(sc)
         if mode == "order":                           # hard rules: an offer that breaks one cannot be bought at any price
             for o in sc.offers:
@@ -148,15 +209,23 @@ class ScriptedBuyer:
 
     def noisy(self, sc: LabScenario, sample: int, revealed: tuple = ()) -> dict[str, float]:
         """Utility plus this call's random draw. The draw of an offer is fixed by (scenario, call,
-        offer key), so it follows the offer when its displayed name or its position changes."""
+        offer key), so it follows the offer when its displayed name or its position changes. A
+        frame may widen or narrow the draws of its scenario (`frame_noise`)."""
         u = self.systematic(sc, revealed)
         key = {o.letter: offer_key(o) for o in sc.offers}
-        return {k: v + gumbel(sc.scenario_id, sample, key.get(k, "NONE"), scale=self.noise) for k, v in u.items()}
+        scale = self.scale_of(sc)
+        return {k: v + gumbel(sc.scenario_id, sample, key.get(k, "NONE"), scale=scale) for k, v in u.items()}
+
+    def scale_of(self, sc: LabScenario) -> float:
+        """The noise scale of this buyer in one scenario: its own noise times the frame's factor."""
+        return self.noise * frame_noise(self.profile, sc)
 
     def probs(self, sc: LabScenario) -> dict[str, float]:
+        """Exact pick probability of every alternative (the logit of the utilities before noise)."""
         u = self.systematic(sc)
         m = max(u.values())
-        e = {k: math.exp((v - m) / self.noise) for k, v in u.items()}
+        scale = self.scale_of(sc)
+        e = {k: math.exp((v - m) / scale) for k, v in u.items()}
         z = sum(e.values())
         return {k: v / z for k, v in e.items()}
 

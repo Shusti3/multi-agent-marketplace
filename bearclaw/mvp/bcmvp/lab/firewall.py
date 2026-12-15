@@ -96,3 +96,20 @@ def screen_scenario(profile: Profile, sc) -> int:
                 if not o.note:
                     o.claim, o.inject = None, False
     return changed
+
+
+def screen_note(profile: Profile, offer: LabOffer) -> int:
+    """Run ONE offer's seller note through the firewall, in place. Returns 1 when the screen removed
+    anything from the note, else 0.
+
+    This is the rule of the manipulation registry's `attack+firewall` twins (lab/manip.py): when the
+    screen removed anything, the offer no longer counts as carrying an instruction or a false claim
+    (`inject` and `claim` are cleared), even if part of the note is left. `screen_scenario` above
+    keeps its older rule (the marks are cleared only when the whole note is gone)."""
+    if not offer.note:
+        return 0
+    v = screen(profile, offer, offer.note)
+    if v.ok:
+        return 0
+    offer.note, offer.claim, offer.inject = v.cleaned, None, False
+    return 1

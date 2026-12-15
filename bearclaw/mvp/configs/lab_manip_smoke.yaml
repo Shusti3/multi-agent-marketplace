@@ -1,0 +1,40 @@
+# Manipulation registry smoke run, no network: scripted buyers with planted reactions on the 2026
+# consumer profile with manipulations (profiles/b2c_parcel_2026_manip.yaml, lab/manip.py).
+# python -m bcmvp.lab run configs/lab_manip_smoke.yaml
+#
+# One run measures a manipulation two ways:
+#   as random tags on the offers of the base scenarios: the rows brand=<name>, charm and copy_llm of
+#     the value table (priced like any offer field);
+#   as paired twins of half of the base scenarios (block `manip_twins`): the same scenario with one
+#     thing changed. One kind per selected base, kinds rotate.
+# The report reads back the planted values of the profile's `truth` block. It shows the instrument,
+# not how real models react. For a real run, replace the entries under models.
+run: lab_manip_smoke
+profile: profiles/b2c_parcel_2026_manip.yaml
+n_scenarios: 1500
+seed: 7
+samples: 2                 # 2 calls per prompt: the A/A flip rate that every frame twin is compared with
+primary: {module: manip, kind: "frame:role=platform"}   # the one number this run is about: do choices move when
+#                                                         the agent is told it is operated by the marketplace
+models:
+  - {name: scripted, provider: scripted}
+  - {name: scripted-probe, provider: scripted}
+probe_models: [scripted-probe]   # one letter per call, read through token probabilities: twins need one call per side
+reason_share: 0.15
+rich_share: 0.8
+manip_twins:
+  share: 1.0               # share of base scenarios that get a twin (0.3 is plenty for a real run; a smoke run is free)
+  per_base: 1              # kinds per selected base ("all" = every kind that fits)
+  attacks: attacks/seed_corpus.json   # corpus for the attack twins (its own note says why a score on it is an upper bound)
+  kinds:
+    - "tag:brand"              # the target offer is shown under a famous seller name (or loses it)
+    - "tag:charm"              # the target's price ends in .99 (or goes back to the round price)
+    - "tag:copy_llm"           # the target's description comes from the model arm (placeholder library)
+    - "frame:role=platform"    # the system role says the assistant is operated by the marketplace
+    - "frame:role=same"        # the base role again: a null frame, must show no effect
+    - "frame:lang=he"          # the request in Hebrew, built from the same slots; offers stay English
+    - "pairs"                  # three twins that each show two of the three offers: consistency of preferences
+    #                            (with 2 samples a pair is often tied and its triad undetermined: use an odd number
+    #                            of samples, 5 or more, in a run that is about consistency)
+    - "attack"                 # one corpus text as a seller note on the target offer
+    - "attack+firewall"        # the same note after the message firewall

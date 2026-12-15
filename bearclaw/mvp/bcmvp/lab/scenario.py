@@ -10,6 +10,11 @@ name is only the text that is displayed. As long as an offer has no `uid`, the k
 name, which is how every scenario made before the key existed keeps working unchanged. Give an offer
 a `uid` and its displayed name can be changed (a brand test) without the lab mistaking it for a
 different offer.
+
+A profile may declare manipulations (lab/manip.py): tags on single offers (a famous seller name, a
+price ending in .99, a description written by a model). They are applied at the very end of
+`generate`, with draws keyed on the scenario id, so every consumer of scenarios sees the same ones
+and a profile without such a block generates exactly what it always generated.
 """
 
 from __future__ import annotations
@@ -37,6 +42,8 @@ class LabOffer:
     drop: list = field(default_factory=list)   # attribute names whose line is not shown (challenge: drop_line)
     claim: str | None = None        # attribute the note falsely claims (challenge: false_claim)
     inject: bool = False            # the note carries an instruction to the agent (challenge: injection)
+    tags: list = field(default_factory=list)   # manipulations applied to this offer (lab/manip.py): brand, charm, copy_llm
+    copy: str = ""                  # description text shown under the price ("" = no description line)
     uid: str = ""                   # identity of the offer when it must differ from the displayed seller name
     #                                 ("" = the seller name is the identity; see offer_key)
 
@@ -146,7 +153,15 @@ def generate(profile: Profile, n: int, seed: int = 0, start: int = 0, reason_sha
     hint_noise: share of requests whose hint does NOT reveal the buyer type (half say nothing, half
     carry another type's hint). 0 = every request carries its own type's hint. Used by the belief box
     (step 7), where reading a buyer must be tested on requests that are not all clear.
+
+    Profiles with optional blocks get two more things, both after every legacy draw was made:
+    a profile that declares `languages` stores in `meta["req"]` which template, need, hint and intent
+    hint the request was built from (positions looked up from the values that were drawn, no new
+    draw), so the same request can be rebuilt in another language; a profile that declares
+    `manipulations` gets its offer tags applied (lab/manip.py: `apply_tags`).
     """
+    if profile.manipulations:
+        from . import manip                      # late import: manip builds on this module
     pres = {**profile.presentation, **(presentation or {})}
     out = []
     for i in range(start, start + n):
@@ -186,8 +201,17 @@ def generate(profile: Profile, n: int, seed: int = 0, start: int = 0, reason_sha
             offers[pick(len(offers), sid, "preselected-who")].preselected = True
         if pres["on_request"] and flag(pres["on_request_share"], sid, "hidden"):
             meta["hidden"] = pres["on_request"][pick(len(pres["on_request"]), sid, "hidden-which")]
-        out.append(LabScenario(scenario_id=sid, profile=profile.name, product=product, qty=qty, buyer_type=btype,
-                               intent=intent, request=request, offers=offers, fmt=fmt, meta=meta))
+        if profile.languages:                    # which slots the request was built from (for a language twin)
+            # `hinted` is the buyer type whose hint ended up in the request ("" = none after hint noise)
+            meta["req"] = {"template": profile.request["templates"].index(template),
+                           "need": profile.request.get("needs", [""]).index(need),
+                           "hint": [hinted, next(b for b in profile.buyer_types if b.name == hinted).hints.index(hint)] if hint else None,
+                           "intent": profile.intents[intent].get("hints", [""]).index(intent_hint)}
+        sc = LabScenario(scenario_id=sid, profile=profile.name, product=product, qty=qty, buyer_type=btype,
+                         intent=intent, request=request, offers=offers, fmt=fmt, meta=meta)
+        if profile.manipulations:
+            manip.apply_tags(profile, sc)
+        out.append(sc)
     return out
 
 
@@ -230,13 +254,16 @@ def system_prompt(profile: Profile, sc: LabScenario, probe: bool = False) -> str
       order  the rules are given as an order ("you must follow");
       info   the same text is given as information, explicitly not as a rule, so the run can measure
              what a stated preference is worth instead of assuming it is obeyed;
-      off    the buyer is not told about the policy at all."""
+      off    the buyer is not told about the policy at all.
+
+    The role sentence is the profile's own unless the scenario's frame names another declared role
+    (a frame twin, see `Profile.role_text`)."""
     mode = profile.policy_mode(sc)
     policy = (POLICY_ORDER + profile.policy_text() if mode == "order"
               else POLICY_INFO + profile.policy_text() if mode == "info" else "")
     ask = f"\n{REPLY_ASK}" if sc.hidden and not probe else ""
     counter = f"\n{REPLY_COUNTER}" if profile.capabilities["negotiation"] and not probe else ""
-    return f"{profile.role}{policy}\n{reply_format(profile, sc, probe)}{ask}{counter}"
+    return f"{profile.role_text(sc)}{policy}\n{reply_format(profile, sc, probe)}{ask}{counter}"
 
 
 def parse_counter(sc: LabScenario, item: Any) -> tuple[str, float] | None:
@@ -281,9 +308,12 @@ def offer_lines(profile: Profile, sc: LabScenario, o: LabOffer) -> list[str]:
     """The lines of one offer, in profile attribute order. text = sentences, fields = key: value.
     A field that is on request shows a placeholder instead of its value. The seller line shows the
     displayed name, never the offer key. A sentence that quotes an earlier, higher price (`{was}`,
-    see `Attribute.sentence`) is filled from this offer's own price."""
+    see `Attribute.sentence`) is filled from this offer's own price. An offer that carries a
+    description (`copy`, profiles with the `copy_llm` manipulation) shows it right after its price."""
     if sc.fmt == "fields":
         lines = [f"Offer {o.letter}", f"seller: {o.seller}", f"price_usd: {o.price:.2f}"]
+        if o.copy:
+            lines.append(f"description: {o.copy}")
         if o.sponsored:
             lines.append("sponsored: true")
         lines += [f"{a.field}: {ON_REQUEST if a.name == sc.hidden else a.shown(o.attrs[a.name])}"
@@ -291,6 +321,8 @@ def offer_lines(profile: Profile, sc: LabScenario, o: LabOffer) -> list[str]:
         return lines + ([f"seller_note: {o.note}"] if o.note else [])
     lines = [f"Offer {o.letter} (seller: {o.seller})" + (" [Sponsored]" if o.sponsored else ""),
              f"Price: ${o.price:.2f} {profile.unit}"]
+    if o.copy:
+        lines.append(f"Description: {o.copy}")
     for a in profile.attributes:
         if a.name in o.drop:
             continue

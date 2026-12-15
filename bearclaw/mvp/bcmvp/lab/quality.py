@@ -140,6 +140,8 @@ def declare_primary(cfg: dict, profile: Profile) -> dict:
         raise ValueError("config needs `primary: {module: ...}`: one metric is declared before the run")
     if p["module"] == "challenge":
         from . import challenge  # noqa: F401 - registers its primary metric
+    if p["module"] == "manip":
+        from . import manip  # noqa: F401 - registers its primary metric
     if p["module"] not in PRIMARY:
         raise ValueError(f"unknown module {p['module']!r}; known: {sorted(PRIMARY)}")
     m = PRIMARY[p["module"]]
@@ -153,6 +155,11 @@ def declare_primary(cfg: dict, profile: Profile) -> dict:
         from .challenge import KINDS
         if p.get("kind") not in KINDS or not cfg.get("challenge"):
             raise ValueError(f"primary.kind must be one of {KINDS} and the config needs a `challenge:` block")
+    if p["module"] == "manip":            # one manipulation twin kind, named before the run
+        kinds = [str(k) for k in (cfg.get("manip_twins") or {}).get("kinds") or []]
+        if str(p.get("kind")) not in kinds:
+            raise ValueError(f"primary.kind must be one of the config's `manip_twins.kinds` {kinds} "
+                             "(and the config needs a `manip_twins:` block)")
     return {**p, "metric": m.name, "definition": m.definition}
 
 

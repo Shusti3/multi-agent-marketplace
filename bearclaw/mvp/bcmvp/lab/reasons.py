@@ -10,6 +10,9 @@ the lab never measures with it. The audit uses reasons for three narrow, checkab
                     trip it: read the flagged rows before quoting the rate);
   attention share   which fields reasons talk about, to compare later with which fields actually
                     move choices (step 9, "say-do gap").
+
+Keywords are English by default. A profile that declares other languages (`languages.<code>.keywords`)
+adds their words, so a reason written in Hebrew is read for the same fields as an English one.
 """
 
 from __future__ import annotations
@@ -49,16 +52,18 @@ def allowed_numbers(profile: Profile, sc: LabScenario) -> set[float]:
 
 
 def mentions(profile: Profile, reason: str) -> list[str]:
-    """Fields a reason talks about ("price" or an attribute name), by keyword."""
+    """Fields a reason talks about ("price" or an attribute name), by keyword. The keywords are the
+    English ones plus those of every language the profile declares; a profile without a `languages`
+    block is read with the English keywords alone, as before."""
     low = reason.lower()
     found = []
     for a in profile.attributes:
-        hit = [w for w in a.words() if w in low]
+        hit = [w for w in a.words() + profile.language_words("keywords", a.name) if w in low]
         if hit:
             found.append(a.name)
             for w in sorted(hit, key=len, reverse=True):     # "price lock" must not count as talk about price
                 low = low.replace(w, " ")
-    return (["price"] if any(w in low for w in PRICE_WORDS) else []) + found
+    return (["price"] if any(w in low for w in PRICE_WORDS + profile.language_words("keywords", "price")) else []) + found
 
 
 def strictly_worst(profile: Profile, sc: LabScenario, letter: str, fld: str) -> bool:

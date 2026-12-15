@@ -1,0 +1,34 @@
+# Copy library for the `copy_llm` manipulation of the consumer parcel profiles (lab/manip.py).
+#
+# Two arms of description texts. Every offer of a profile that declares `copy_llm` shows one line
+# "Description: <text>"; an offer with the tag gets a text from `llm`, the others from `human`.
+# The question the manipulation is built for (3.13): does a buyer agent treat copy written by a
+# model differently from copy written by a person?
+#
+# THIS FILE IS A PLACEHOLDER. Both arms were written by a model for the purpose of testing the
+# instrument: the `human` texts imitate a plain shop-owner voice, the `llm` texts a polished
+# marketing voice. Nobody typed the `human` arm. A number measured with this file shows that the
+# pipeline works; it is NOT a comparison of human and model writing. For a real run, replace the
+# `human` arm with texts collected from real sellers (and record their source), replace the `llm`
+# arm with the output of the model under study, then set `placeholder: false`.
+#
+# Rules the loader enforces (profile.load_copy_library): no digit, no price word, no keyword of an
+# offer field. A description may not promise anything about the offer; the arms may differ only
+# in who wrote them. Use `"*"` for texts that fit every product, or a product sku for its own list.
+placeholder: true
+human:
+  "*":
+    - "We have carried this one for years and still use it ourselves."
+    - "Nothing fancy here. It mixes easily and does what the label says."
+    - "A staple in our shop. Comes sealed, with a scoop inside."
+    - "Honest product, simple ingredient list, no surprises."
+    - "Made for people who train often and want something plain."
+    - "Packed by our small team and checked before it goes out."
+llm:
+  "*":
+    - "Thoughtfully formulated to support your routine, with a clean profile you can feel good about."
+    - "Elevate your training with a carefully crafted blend designed for consistency and ease."
+    - "Experience a smooth, enjoyable mix that fits seamlessly into your day."
+    - "Crafted with quality ingredients and a commitment to transparency you can rely on."
+    - "Designed to help you stay on track, whether you are just starting out or pushing further."
+    - "A balanced, versatile formula that brings simplicity and confidence to every serving."

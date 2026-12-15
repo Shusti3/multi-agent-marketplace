@@ -41,9 +41,16 @@ def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
                    Its weight is what the stated preference is worth: how much an offer loses for
                    going against it, in the same units as every other field. In `order` mode the
                    column stays 0, because there such an offer is not in the choice set at all.
+
+    Manipulation columns, only for a profile that declares `manipulations` (lab/manip.py):
+      brand=<name>   the offer is shown under this famous seller name (its `brand` tag);
+      charm          the offer's price ends in .99 (its `charm` tag: one cent under a round price);
+      copy_llm       the offer's description comes from the arm of texts written by a model.
+    A tag is drawn independently of the offer's content, so its weight is priced like any field.
     """
     rows = {}
     info = profile.policy_mode(sc) == "info"
+    tags = profile.manip_features()
     for i, o in enumerate(sc.offers):
         attrs, req = o.attrs, {}
         if sc.hidden:
@@ -55,8 +62,17 @@ def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
                           "sponsored": float(o.sponsored), "preselected": float(o.preselected),
                           "hidden": float(bool(sc.hidden)),
                           OFF_POLICY: float(info and bool(profile.policy_fail(o.price_rel, o.attrs))), **req}
-    rows["NONE"] = {**profile.none_row(), **{c: 0.0 for c in PRESENTATION}, OFF_POLICY: 0.0}
+        if tags:
+            rows[o.letter].update(tag_columns(tags, o))
+    rows["NONE"] = {**profile.none_row(), **{c: 0.0 for c in PRESENTATION}, OFF_POLICY: 0.0, **{c: 0.0 for c in tags}}
     return rows
+
+
+def tag_columns(columns: list[str], o) -> dict[str, float]:
+    """The manipulation columns of one offer: 1.0 where the offer carries that tag, else 0.0. A
+    `brand=<name>` column is on when the offer has the `brand` tag and is displayed under that name."""
+    return {c: float("brand" in o.tags and o.seller == c[len("brand="):]) if c.startswith("brand=") else float(c in o.tags)
+            for c in columns}
 
 
 def effective_scenario(sc: LabScenario, d: dict) -> LabScenario:
@@ -78,10 +94,12 @@ def counter_target(sc: LabScenario, d: dict) -> str | None:
 
 
 def all_features(profile: Profile, df: pd.DataFrame) -> list[str]:
-    """Content columns, then presentation columns that vary in the data, then the policy column
-    (`off_policy`, present only when a policy was shown as information), then the no-purchase flag."""
+    """Content columns, then presentation columns that vary in the data, then the manipulation
+    columns of a profile that declares manipulations (`brand=<name>`, `charm`, `copy_llm`), then the
+    policy column (`off_policy`, present only when a policy was shown as information), then the
+    no-purchase flag."""
     req = sorted(c for c in df.columns if c.endswith(REQ))
-    return usable(df, profile.features(with_none=False) + PRESENTATION + [OFF_POLICY] + req + [NONE])
+    return usable(df, profile.features(with_none=False) + PRESENTATION + profile.manip_features() + [OFF_POLICY] + req + [NONE])
 
 
 def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[dict], depth: int = 1,

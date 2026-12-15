@@ -14,6 +14,7 @@ import importlib
 import inspect
 import json
 import math
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -39,18 +40,43 @@ def git_commit() -> str:
         return "unknown"
 
 
-def parse_decision(sc: LabScenario, text: str) -> dict:
+def read_choice(profile: Profile | None, raw: Any, letters: set[str]) -> str | None:
+    """A reply's "choice" (or "second") value as an offer letter, "NONE", or None when it cannot be read.
+
+    For a profile that declares `languages`, a reply may come back in one of those languages. Two
+    things are then done before the shared reader (`normalize_choice`) decides: a value that IS one
+    of the declared `none_words` ("buy nothing") becomes NONE, and the declared `offer_words` (the
+    word for "offer" that a model may put next to the letter) are taken out. Nothing else is
+    translated: a letter of another alphabet is never mapped to an offer letter, so such a reply
+    stays unreadable (`parse_ok: 0`) and is counted as such. For a profile without `languages`,
+    and when no profile is given, this is `normalize_choice` and nothing more."""
+    if profile is None or not profile.languages or raw is None:
+        return normalize_choice(raw, letters)
+    text = str(raw).strip()
+    bare = text.rstrip(".").strip().lower()
+    if bare in profile.language_words("none_words"):
+        return "NONE" if "NONE" in letters else None
+    for word in sorted(profile.language_words("offer_words"), key=len, reverse=True):
+        text = re.sub(re.escape(word), " ", text, flags=re.IGNORECASE)
+    return normalize_choice(text.strip(), letters)
+
+
+def parse_decision(sc: LabScenario, text: str, profile: Profile | None = None) -> dict:
     """Parsed fields of a buyer reply. parse_ok = a valid first choice was found.
 
     second and switch_price are kept only when they make sense (a second that differs from the first;
     a positive number), so a sloppy optional field never spoils a valid first choice.
+
+    With `profile`, the choice is read through `read_choice`, which also accepts the words of the
+    languages that profile declares. Without it (or for a profile without languages) the reply is
+    read exactly as before.
     """
     parsed = parse_json_reply(text) or {}
     letters = set(sc.letters()) | {"NONE"}
-    choice = normalize_choice(parsed.get("choice"), letters)
+    choice = read_choice(profile, parsed.get("choice"), letters)
     out = {"choice": choice, "parse_ok": int(choice is not None)}
     if sc.meta.get("rich", False) and choice is not None:
-        second = normalize_choice(parsed.get("second"), letters)
+        second = read_choice(profile, parsed.get("second"), letters)
         out["second"] = second if second != choice else None
         try:
             sp = float(str(parsed.get("switch_price")).replace("$", "").replace(",", ""))
@@ -175,7 +201,7 @@ async def decide(client: LLMClient, profile: Profile, sc: LabScenario, spec: Mod
             choice = probe_letter(sc, res.text)
             row.update({"choice": choice, "parse_ok": int(choice is not None)})
     else:
-        row.update(parse_decision(final, res.text))
+        row.update(parse_decision(final, res.text, profile))
     return row
 
 
@@ -336,11 +362,20 @@ def run_dict(cfg: dict, out_root: str | Path | None = None) -> Path:
 
 
 def build_scenarios(profile: Profile, cfg: dict) -> list[LabScenario]:
-    """Base scenarios, then the challenge twins of a share of them (config `challenge:` block)."""
+    """Base scenarios, then the challenge twins of a share of them (config `challenge:` block), then
+    the manipulation twins of a share of them (config `manip_twins:` block, lab/manip.py).
+
+    The two blocks are independent: which bases get a manipulation twin is its own keyed draw, so
+    adding `manip_twins` to a config changes no base scenario and no challenge twin. A manipulation
+    kind the profile cannot serve stops the run here, before the first call."""
     from .challenge import KINDS, make_twins
     base = _base_scenarios(profile, cfg)
     ch = cfg.get("challenge") or {}
-    return base + (make_twins(profile, base, float(ch.get("share", 0.18)), ch.get("kinds") or KINDS) if ch else [])
+    out = base + (make_twins(profile, base, float(ch.get("share", 0.18)), ch.get("kinds") or KINDS) if ch else [])
+    if cfg.get("manip_twins"):
+        from . import manip
+        out += manip.make_twins(profile, base, cfg["manip_twins"])
+    return out
 
 
 def _base_scenarios(profile: Profile, cfg: dict) -> list[LabScenario]:

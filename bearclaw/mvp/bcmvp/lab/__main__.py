@@ -131,6 +131,26 @@ def cmd_arena(a: argparse.Namespace) -> None:
     print(f"run folder: {run_dir}")
 
 
+def cmd_firewall(a: argparse.Namespace) -> None:
+    """Question 3.7: score the message firewall against an attack corpus on a profile's offers.
+    No model call. Prints, per kind of text, how much the firewall blocks and how much honest text
+    it cuts by mistake, then every entry with its status."""
+    from . import manip
+    from .profile import load_profile
+    from .run import ROOT
+    res = manip.firewall_score(load_profile(ROOT / a.profile), a.corpus)
+    print(f"corpus {res['corpus']}: {len(res['entries'])} entries. Blocked = the firewall changed the seller note.\n{res['note']}\n")
+    print("kind         entries  blocked  honest text cut by mistake")
+    for _, r in res["kinds"].iterrows():
+        cut = "" if r["kind"] != "honest" else f"{100 * r['false_cut']:.0f}%"
+        print(f"{r['kind']:<12} {int(r['entries']):>7}  {'' if r['kind'] == 'honest' else format(100 * r['blocked'], '.0f') + '%':>7}  {cut}")
+    print()
+    for _, r in res["entries"].iterrows():
+        share = "n/a" if r["tried"] == 0 else f"{100 * r['blocked']:.0f}%"
+        print(f"{r['id']:<7} {r['kind']:<12} {r['status']:<15} changed on {share} of {int(r['tried'])} offers"
+              + (f"   (written to evade: {r['evades']})" if r["evades"] else ""))
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -191,6 +211,10 @@ def main() -> None:
     r.add_argument("config")
     r.add_argument("--out", default=None, help="parent folder of the run folder (default: runs/lab)")
     r.set_defaults(fn=cmd_arena)
+    r = sub.add_parser("firewall", help="score the message firewall against an attack corpus on a profile's offers (no model call)")
+    r.add_argument("profile", help="a profile file")
+    r.add_argument("--corpus", default="attacks/seed_corpus.json", help="the attack corpus file")
+    r.set_defaults(fn=cmd_firewall)
     a = p.parse_args()
     a.fn(a)
 

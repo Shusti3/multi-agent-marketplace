@@ -11,15 +11,24 @@ negotiation). B2C vs B2B and 2026 vs 2030 are different FILES, never different c
 A fifth switch, `policy_mode`, says how the buyer's policy is used: as an order, as information
 only, or not at all (`Profile.policy_mode`). Left out, a profile behaves as it always did.
 
+Three optional blocks declare what a run may MANIPULATE on purpose (see lab/manip.py for the idea):
+  manipulations  tags on single offers: a famous seller name (`brand`), a price that ends in .99
+                 (`charm`), a description written by a model (`copy_llm`);
+  frames         other texts for the buyer's role ("who the agent works for");
+  languages      the request in another language, built from the same slots as the English one.
+A profile without these blocks behaves exactly as before they existed.
+
 The feature vector of an offer is derived from the attributes, so every estimator, optimizer and
 scripted buyer in the lab works on any profile without edits.
 """
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
+import string
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -34,9 +43,15 @@ PRICE = "ln_price_rel"   # ln(price / base price): the price variable of every m
 NONE = "none"        # indicator of the "buy nothing" alternative
 OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, "==": lambda a, b: a == b}
 KINDS = ("flag", "cat", "num")
+PRESENTATION_NAMES = ("pos_first", "sponsored", "preselected", "hidden", "off_policy")   # model columns that are not offer fields
 ENGINES = ("llm", "llm_policy", "decision_model")
 POLICY_MODES = ("order", "info", "off")   # how the buyer's policy is used (see Profile.policy_mode)
 WAS = "{was}"                             # placeholder in a flag or cat sentence: the "earlier" price (see Attribute.sentence)
+ROOT = Path(__file__).resolve().parents[2]   # bearclaw/mvp: a copy library named in a profile is found from here
+MANIPULATIONS = ("brand", "charm", "copy_llm")   # offer-level manipulations a profile may declare, in column order
+COPY_ARMS = ("human", "llm")              # the two arms of a copy library: who wrote the description
+CHARM_MAX_STEP = 0.05                     # the charm price grid may be at most this share of the cheapest base price
+FRAME_TRUTH = ("pos_first", "sponsored", "preselected", "none", "noise")   # what a scripted buyer may change under a frame
 
 
 @dataclass
@@ -158,6 +173,9 @@ class Profile:
     presentation: dict = field(default_factory=dict)   # how offers are SHOWN (step 3): shares of scenarios with a
     # sponsored label, a pre-selected offer, a field that is only available on request, and which fields
     raw: dict = field(default_factory=dict, repr=False)
+    manipulations: dict = field(default_factory=dict)  # offer-level manipulations (tags): brand, charm, copy_llm
+    frames: dict = field(default_factory=dict)         # other wordings of the frame: {"role": {id: system role text}}
+    languages: dict = field(default_factory=dict)      # the request in other languages: {code: {templates, needs, ...}}
 
     # ---- features -------------------------------------------------------------------------
     def attr(self, name: str) -> Attribute:
@@ -176,6 +194,44 @@ class Profile:
 
     def none_row(self) -> dict[str, float]:
         return {**{f: 0.0 for f in self.features()}, NONE: 1.0}
+
+    def manip_features(self) -> list[str]:
+        """Model columns of the offer-level manipulations this profile declares, in a fixed order:
+        one column per declared brand name (`brand=<name>`), then `charm`, then `copy_llm`. Empty for
+        a profile without a `manipulations` block, so its tables have exactly the columns they had."""
+        out = []
+        for name in MANIPULATIONS:
+            if name in self.manipulations:
+                out += [f"brand={n}" for n in self.manipulations[name]["names"]] if name == "brand" else [name]
+        return out
+
+    def role_text(self, sc: Any = None) -> str:
+        """The role sentence a buyer agent is given in a scenario: the profile's own role, unless the
+        scenario's frame names another declared role (`sc.meta["frame"]["role"]`, set by a frame
+        twin), in which case that role's text is used instead."""
+        role = ((getattr(sc, "meta", None) or {}).get("frame") or {}).get("role")
+        if role is None:
+            return self.role
+        roles = self.frames.get("role") or {}
+        if role not in roles:
+            raise ValueError(f"profile {self.name}: a scenario asks for role {role!r}, but the profile's `frames.role` "
+                             f"block declares {sorted(roles)}")
+        return roles[role]
+
+    def language_words(self, block: str, key: str | None = None) -> list[str]:
+        """Words of every declared language for one purpose, lower-cased and in one list.
+
+        block names the list inside a language (`offer_words`, `none_words`), or a dict of lists
+        (`keywords`, `acts`), in which case `key` names the entry (an attribute name, `price`, an
+        act). A profile without a `languages` block gives an empty list, so readers that add these
+        words to their English ones read exactly what they always read."""
+        out = []
+        for lang in self.languages.values():
+            words = lang.get(block) or []
+            if key is not None:
+                words = (words or {}).get(key) or []
+            out += [str(w).lower() for w in words]
+        return out
 
     def base_attrs(self) -> dict:
         return {a.name: a.base for a in self.attributes}
@@ -324,7 +380,9 @@ def load_profile(path: str | Path) -> Profile:
         capabilities=caps, policy=list(raw.get("policy") or []), acts=dict(raw.get("acts") or {}),
         questions=list(raw.get("questions") or []),
         presentation={"sponsored_share": 0.0, "preselected_share": 0.0, "on_request_share": 0.0, "on_request": [],
-                      **(raw.get("presentation") or {})}, raw=raw)
+                      **(raw.get("presentation") or {})}, raw=raw,
+        manipulations=copy.deepcopy(raw.get("manipulations") or {}), frames=copy.deepcopy(raw.get("frames") or {}),
+        languages=copy.deepcopy(raw.get("languages") or {}))
     for name in p.presentation["on_request"]:
         if name not in names:
             raise ValueError(f"presentation.on_request names an unknown attribute: {name}")
@@ -341,4 +399,177 @@ def load_profile(path: str | Path) -> Profile:
             raise ValueError(f"question {q['id']}: p_yes names unknown buyer types {sorted(unknown)}")
     for t in types:                       # every weight must name a real feature
         p.type_weights(t.name, next(iter(intents)))
+    _check_manipulations(p)
+    _check_frames(p)
+    _check_languages(p)
+    _check_manip_truth(p)
     return p
+
+
+# ---- optional blocks: manipulations, frames, languages (see lab/manip.py) ---------------------------
+
+def _share(v: Any, where: str) -> float:
+    """A share between 0 and 1 as written in a profile, checked."""
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"{where} must be a number between 0 and 1, got {v!r}") from None
+    if not 0.0 <= x <= 1.0:
+        raise ValueError(f"{where} must be between 0 and 1, got {v!r}")
+    return x
+
+
+def load_copy_library(path: str | Path, profile: Profile) -> dict:
+    """Read and check a copy library: the description texts of the `copy_llm` manipulation.
+
+    The file has two arms, `human` and `llm`: who wrote the text. Each arm is a list of texts for
+    every product, or a dict `{<product sku>: [...], "*": [...]}` (`"*"` = any product without its
+    own list). `placeholder: true` says that the `human` texts were not written by a person, so a
+    human-versus-model comparison made with this file is only a test of the instrument.
+
+    Returns `{"human": {sku: [texts]}, "llm": {sku: [texts]}, "placeholder": bool}` with a list for
+    every product of the profile. A text may not state an offer field: no digit, no price word and
+    no keyword of an attribute, because the description must differ between the arms only in who
+    wrote it, never in what the offer promises. A relative path is read from the lab's root folder."""
+    from .reasons import PRICE_WORDS           # late: reasons imports this module
+    file = Path(path) if Path(path).is_absolute() else ROOT / path
+    if not file.exists():
+        raise ValueError(f"manipulations.copy_llm: the copy library {path} does not exist")
+    raw = yaml.safe_load(file.read_text()) or {}
+    banned = [w.lower() for w in PRICE_WORDS] + [w for a in profile.attributes for w in a.words()]
+    out: dict = {"placeholder": bool(raw.get("placeholder", False))}
+    for arm in COPY_ARMS:
+        texts = raw.get(arm)
+        by_sku = texts if isinstance(texts, dict) else {"*": texts}
+        out[arm] = {}
+        for product in profile.products:
+            mine = by_sku.get(product.get("sku"), by_sku.get("*"))
+            if not isinstance(mine, list) or not mine:
+                raise ValueError(f"copy library {path}: arm `{arm}` has no texts for product {product.get('sku')!r}")
+            for t in mine:
+                low = str(t).lower()
+                hit = [w for w in banned if w in low]
+                if not str(t).strip() or any(ch.isdigit() for ch in low) or hit:
+                    raise ValueError(f"copy library {path}: the `{arm}` text {t!r} states an offer field or is empty "
+                                     f"(digits and these words are not allowed: {hit or 'none found, but a digit was'})")
+            out[arm][product.get("sku")] = [str(t) for t in mine]
+    return out
+
+
+def _check_manipulations(p: Profile) -> None:
+    """Validate the `manipulations` block and load what it names (the copy library)."""
+    unknown = set(p.manipulations) - set(MANIPULATIONS)
+    if unknown:
+        raise ValueError(f"manipulations: unknown manipulation {sorted(unknown)}; known: {list(MANIPULATIONS)}")
+    taken = set(p.features()) | set(PRESENTATION_NAMES)
+    for name, m in p.manipulations.items():
+        if not isinstance(m, dict):
+            raise ValueError(f"manipulations.{name} must be a block with at least `share`")
+        m["share"] = _share(m.get("share", 0.0), f"manipulations.{name}.share")
+    for col in p.manip_features():
+        if col in taken:
+            raise ValueError(f"manipulations: the column {col!r} is already an offer field of this profile")
+    if "brand" in p.manipulations:
+        names = [str(n) for n in p.manipulations["brand"].get("names") or []]
+        if len(set(names)) != len(names) or set(names) & set(p.sellers) or len(names) < p.n_offers:
+            raise ValueError(f"manipulations.brand.names needs at least n_offers ({p.n_offers}) different names that are not "
+                             "in `sellers` (every offer of a scenario must be able to show its own brand)")
+        p.manipulations["brand"]["names"] = names
+    if "charm" in p.manipulations:
+        step = float(p.manipulations["charm"].get("step", 1.0))
+        cheapest = min(float(x["base_price"]) for x in p.products)
+        if step <= 0 or step > CHARM_MAX_STEP * cheapest:
+            raise ValueError(f"manipulations.charm.step is {step}: it must be above 0 and at most {100 * CHARM_MAX_STEP:.0f}% "
+                             f"of the cheapest product's base price ({cheapest}); a wider grid would eat the price variation")
+        p.manipulations["charm"]["step"] = step
+    if "copy_llm" in p.manipulations:
+        m = p.manipulations["copy_llm"]
+        if not m.get("library"):
+            raise ValueError("manipulations.copy_llm needs `library`: the file with the description texts")
+        lib = load_copy_library(m["library"], p)
+        m["texts"], m["placeholder"] = {arm: lib[arm] for arm in COPY_ARMS}, lib["placeholder"]
+
+
+def _check_frames(p: Profile) -> None:
+    """Validate the `frames` block: `{role: {<id>: "<system role text>"}}`."""
+    unknown = set(p.frames) - {"role"}
+    if unknown:
+        raise ValueError(f"frames: unknown frame {sorted(unknown)}; a profile declares `role` texts only "
+                         "(policy mode and language are frames too, declared by `policy` and `languages`)")
+    for rid, text in (p.frames.get("role") or {}).items():
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"frames.role.{rid} must be the text of a system role")
+
+
+def _fields(template: str) -> list[str]:
+    """Names of the `{slots}` of a request template, sorted."""
+    return sorted({name for _, name, _, _ in string.Formatter().parse(template) if name})
+
+
+def _check_languages(p: Profile) -> None:
+    """Validate every `languages.<code>` block against the English request block: same number of
+    templates with the same slots, same number of needs, a name for every product, the same number
+    of hints for every buyer type and intent. Word lists (`offer_words`, `none_words`, `keywords`,
+    `acts`) are optional; when given they must name real attributes and acts."""
+    need_n = len(p.request.get("needs", [""]))
+    for code, lang in p.languages.items():
+        where = f"languages.{code}"
+        if not isinstance(lang, dict):
+            raise ValueError(f"{where} must be a block")
+        unknown = set(lang) - {"templates", "needs", "products", "hints", "intent_hints", "offer_words", "none_words",
+                               "keywords", "acts"}
+        if unknown:
+            raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
+        templates = lang.get("templates") or []
+        if len(templates) != len(p.request["templates"]):
+            raise ValueError(f"{where}.templates has {len(templates)} entries, the English request has "
+                             f"{len(p.request['templates'])}: wrong length (same number and order are required)")
+        for i, (mine, eng) in enumerate(zip(templates, p.request["templates"])):
+            if _fields(mine) != _fields(eng):
+                raise ValueError(f"{where}.templates[{i}] uses the slots {_fields(mine)}, the English template uses {_fields(eng)}")
+        if len(lang.get("needs", [""])) != need_n:
+            raise ValueError(f"{where}.needs has {len(lang.get('needs', ['']))} entries, the English request has {need_n}: "
+                             "wrong length")
+        skus = [x.get("sku") for x in p.products]
+        if sorted(map(str, lang.get("products") or {})) != sorted(map(str, skus)):
+            raise ValueError(f"{where}.products must give a name for exactly these product skus: {skus}")
+        for t in p.buyer_types:
+            got = (lang.get("hints") or {}).get(t.name, [])
+            if len(got) != len(t.hints):
+                raise ValueError(f"{where}.hints.{t.name} has {len(got)} entries, the profile has {len(t.hints)}: wrong length")
+        for name, intent in p.intents.items():
+            want = intent.get("hints", [""])
+            got = (lang.get("intent_hints") or {}).get(name, [""] if want == [""] else [])
+            if len(got) != len(want):
+                raise ValueError(f"{where}.intent_hints.{name} has {len(got)} entries, the profile has {len(want)}: wrong length")
+        bad = set(lang.get("keywords") or {}) - ({"price"} | {a.name for a in p.attributes})
+        if bad:
+            raise ValueError(f"{where}.keywords names unknown fields {sorted(bad)} (use `price` or an attribute name)")
+        bad = set(lang.get("acts") or {}) - set(p.acts)
+        if bad:
+            raise ValueError(f"{where}.acts names unknown acts {sorted(bad)}")
+        for key in ("offer_words", "none_words"):
+            if not all(isinstance(w, str) and w.strip() for w in lang.get(key) or []):
+                raise ValueError(f"{where}.{key} must be a list of words")
+
+
+def _check_manip_truth(p: Profile) -> None:
+    """Validate the scripted truths of manipulations and frames (`truth.manip`, `truth.frame`)."""
+    planted = p.truth.get("manip") or {}
+    unknown = set(planted) - set(p.manipulations)
+    if unknown:
+        raise ValueError(f"truth.manip names {sorted(unknown)}, which the `manipulations` block does not declare")
+    brand = planted.get("brand")
+    if isinstance(brand, dict) and set(brand) - set(p.manipulations["brand"]["names"]):
+        raise ValueError(f"truth.manip.brand names unknown brands {sorted(set(brand) - set(p.manipulations['brand']['names']))}")
+    for key, entry in (p.truth.get("frame") or {}).items():
+        dim, sep, value = str(key).partition("=")
+        declared = {"role": set(p.frames.get("role") or {}), "policy_mode": set(POLICY_MODES), "lang": set(p.languages)}
+        if not sep or dim not in declared or value not in declared[dim]:
+            raise ValueError(f"truth.frame.{key}: the key must be role=<declared role>, policy_mode=<{'|'.join(POLICY_MODES)}> "
+                             "or lang=<declared language>")
+        bad = set(entry or {}) - set(FRAME_TRUTH)
+        if bad:
+            raise ValueError(f"truth.frame.{key}: unknown keys {sorted(bad)}; allowed: {list(FRAME_TRUTH)}")
+        if float((entry or {}).get("noise", 1.0)) <= 0:
+            raise ValueError(f"truth.frame.{key}.noise is a factor on the noise scale and must be above 0")

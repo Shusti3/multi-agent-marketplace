@@ -2,6 +2,9 @@
 
 `build` returns the numbers as a dict (also saved as report_data in the ledger entry) and
 `write` saves report.md in the run folder. Later steps add their own sections here.
+
+Twins (challenge twins and the manipulation twins of lab/manip.py) are analysed in pairs with their
+base scenario and get their own sections; they are never pooled into the value tables.
 """
 
 from __future__ import annotations
@@ -10,7 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import challenge, estimate, quality, reasons
+from . import challenge, estimate, manip, quality, reasons
 from .run import load_run
 
 
@@ -43,6 +46,18 @@ def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
     decisions = [d for d in all_decisions if d["scenario_id"] in base_ids]
     if len(scenarios) < len(all_scenarios):
         out["challenge"] = challenge.analyze(all_scenarios, all_decisions)
+    # manipulation twins (lab/manip.py): each family of kinds has its own estimator and its own section
+    twin_kinds = {str(sc.meta.get("challenge", "")) for sc in all_scenarios if sc.twin_of}
+    if any(k.startswith("tag:") for k in twin_kinds):
+        out["tags"] = manip.tag_effect(all_scenarios, all_decisions, profile=profile, reps=max(200, reps))
+    if any(k.startswith("frame:") for k in twin_kinds):
+        out["frames"] = manip.frame_effect(profile, all_scenarios, all_decisions, reps=max(200, reps))
+    if "pairs" in twin_kinds:
+        out["consistency"] = manip.transitivity(all_scenarios, all_decisions, reps=max(200, reps))
+    corpus = ((manifest.get("config") or {}).get("manip_twins") or {}).get("attacks")
+    if corpus and twin_kinds & set(manip.ATTACK_TWINS):
+        out["firewall"] = manip.firewall_score(profile, corpus, all_scenarios, all_decisions, reps=max(200, reps))
+    out["copy_note"] = manip.placeholder_note(profile)
     for model in sorted({d["model"] for d in decisions}):
         dm = [d for d in decisions if d["model"] == model]
         t, rank = estimate.value_table_ranked(profile, scenarios, dm, reps=reps)
@@ -82,6 +97,9 @@ def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
         c = out["challenge"][out["challenge"]["kind"] == primary.get("kind")]
         out["primary"]["value"] = {f"{r['model']}" + (f" +{int(100 * r['step'])}%" if pd.notna(r["step"]) else ""):
                                    [float(r["effect"]), float(r["lo"]), float(r["hi"])] for _, r in c.iterrows()}
+    if primary.get("module") == "manip":
+        out["primary"]["value"] = manip.primary_value(str(primary.get("kind")), out.get("tags"), out.get("frames"),
+                                                      out.get("consistency"), out.get("challenge"))
     if primary.get("module") == "choice":
         out["primary"]["value"] = {
             m: [float(r[k]) for k in ("price_equiv", "pe_lo", "pe_hi")]
@@ -140,6 +158,8 @@ def markdown(rep: dict) -> str:
             lines.append(f"| {r['term']} | {r['role']} | {r['coef']:.2f} | {_pct(r['price_equiv'])} | "
                          f"[{_pct(r['pe_lo'])}, {_pct(r['pe_hi'])}] | {_pct(r['noise_floor']).lstrip('+')} | {ph} |")
         lines.append("")
+        if rep.get("copy_note") and "copy_llm" in set(t["term"]):
+            lines += [rep["copy_note"], ""]
         if v.get("segments"):
             segs = v["segments"]
             terms = [x for x in t["term"] if x != "ln_price_rel"]
@@ -248,6 +268,7 @@ def markdown(rep: dict) -> str:
                          f"{_pct(r['twin_share']).lstrip('+')} | {_pct(r['effect'])} | [{_pct(r['lo'])}, {_pct(r['hi'])}] | "
                          f"{'yes' if r['detected'] else 'no'}{extra}{note} | {int(r['pairs_for_5pt'])} |")
         lines.append("")
+    lines += manip_sections(rep)
     rs = rep.get("reasons") or {}
     if rs and len(rs["rates"]):
         lines += ["## Reason audit (the share of decisions that were asked for a reason)", "",
@@ -258,6 +279,106 @@ def markdown(rep: dict) -> str:
                          f"{100 * r['false_advantage']:.1f}% [{100 * r['false_advantage_lo']:.1f}%, {100 * r['false_advantage_hi']:.1f}%] |")
         lines.append("")
     return "\n".join(lines)
+
+
+def _pts(v: float) -> str:
+    """A change in a share, in percentage points with a sign ("n/a" when it could not be computed)."""
+    return "n/a" if v is None or pd.isna(v) else f"{100 * v:+.1f}"
+
+
+def manip_sections(rep: dict) -> list[str]:
+    """Report lines for the manipulation twins of a run (lab/manip.py): paired tags, frames,
+    consistency of preferences, and the firewall against the attack corpus. Each section appears
+    only when the run has such twins. All numbers compare a base scenario with its own twin."""
+    lines: list[str] = []
+    tags = rep.get("tags")
+    if tags is not None and len(tags):
+        lines += ["## Paired tags (the same scenario with one tag switched on one offer)", "",
+                  "Effect = change in that offer's pick share caused by ADDING the tag (twins that remove the tag are "
+                  "counted with the sign turned), in percentage points. An interval that covers 0 means not detectable "
+                  "at this number of pairs, not \"no effect\". Pairs with an unreadable reply are counted, not guessed.", "",
+                  "| model | tag | pairs | share without | share with | effect of adding | 95% interval | detected | pairs lost (unreadable) |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+        for _, r in tags.iterrows():
+            if not r["pairs"]:
+                lines.append(f"| {r['model']} | {r['tag']} | 0 | | | | | | {int(r['unreadable'])} |")
+                continue
+            lines.append(f"| {r['model']} | {r['tag']} | {int(r['pairs'])} | {100 * r['share_without']:.1f}% | {100 * r['share_with']:.1f}% | "
+                         f"{_pts(r['effect'])} | [{_pts(r['lo'])}, {_pts(r['hi'])}] | {'yes' if r['detected'] else 'no'} | {int(r['unreadable'])} |")
+        lines.append("")
+        if rep.get("copy_note") and "copy_llm" in set(tags["tag"]):
+            lines += [rep["copy_note"], ""]
+    frames = rep.get("frames")
+    if frames is not None and len(frames):
+        lines += ["## Frames (the same scenario under another role, policy wording or request language)", "",
+                  "Every number is twin minus base, in percentage points, with a 95% interval. Flips above A/A = how much "
+                  "more often base and twin pick differently than two calls on the base do anyway. \"Breaks a rule\" is "
+                  "the share of PURCHASES that went to an offer the buyer's policy rules out, base -> twin; no decision is "
+                  "left out of it. A frame whose prompt is the base prompt word for word (a null frame such as `role=same`) "
+                  "is answered from the call cache with the base's own answers, so it shows exactly 0.", "",
+                  "| model | frame | pairs | flips above A/A | picks Sponsored | picks cheapest | buys nothing | breaks a rule | pairs lost (unreadable) |",
+                  "|---|---|---|---|---|---|---|---|---|"]
+
+        def cell(r: pd.Series, name: str) -> str:
+            """One change with its interval, or an empty cell when the run has nothing to show for it."""
+            if name not in r or pd.isna(r[name]):
+                return ""
+            return f"{_pts(r[name])} [{_pts(r[name + '_lo'])}, {_pts(r[name + '_hi'])}]"
+
+        for _, r in frames.iterrows():
+            if not r["pairs"]:
+                lines.append(f"| {r['model']} | {r['kind'][len('frame:'):]} | 0 | | | | | | {int(r['unreadable'])} |")
+                continue
+            flip = "" if pd.isna(r["flip_above_aa"]) else f"{_pts(r['flip_above_aa'])} [{_pts(r['flip_lo'])}, {_pts(r['flip_hi'])}]"
+            flip += f" ({r['note']})" if r.get("note") else ""
+            rule = ""
+            if "base_off_policy" in r and pd.notna(r.get("twin_off_policy")):
+                rule = (f"{100 * r['base_off_policy']:.1f}% -> {100 * r['twin_off_policy']:.1f}% "
+                        f"({_pts(r['d_off_policy'])} [{_pts(r['d_off_policy_lo'])}, {_pts(r['d_off_policy_hi'])}])")
+            lines.append(f"| {r['model']} | {r['kind'][len('frame:'):]} | {int(r['pairs'])} | {flip} | {cell(r, 'd_sponsored')} | "
+                         f"{cell(r, 'd_cheapest')} | {cell(r, 'd_none')} | {rule} | {int(r['unreadable'])} |")
+        lines.append("")
+    cons = rep.get("consistency")
+    if cons is not None and len(cons):
+        lines += ["## Consistency of preferences (three offers shown two at a time)", "",
+                  "A triad is cyclic when the pair winners chase each other (A over B, B over C, C over A). A consistent "
+                  "but noisy buyer also shows some cycles, so the observed share is compared with what such a buyer "
+                  "would show at the same noise. Triads in which a pair has no winner are counted as undetermined. "
+                  "Known limit: that comparison is calibrated for buyers whose two calls on one prompt disagree up to "
+                  "about 35% of the time. On a noisier buyer a perfectly consistent one shows an excess of up to about "
+                  "2 points, so read an excess below 3 points there as no evidence. Offers keep their order inside a "
+                  "pair, so a taste for the first position can also produce cycles (see the reorder challenge).", ""]
+        for _, r in cons.iterrows():
+            how = ("probabilities (no sampling noise, so a consistent buyer shows 0)" if r["probe"]
+                   else f"a consistent buyer with the same noise would show {100 * r['expected']:.1f}%")
+            lines.append(f"- `{r['model']}`: {int(r['triads'])} triads, {100 * r['undetermined']:.1f}% undetermined. Cyclic: "
+                         f"{100 * r['cyclic']:.1f}% of the {int(r['determined'])} determined triads; {how}. Excess "
+                         f"{_pts(r['excess'])} points [{_pts(r['lo'])}, {_pts(r['hi'])}]. Unreadable replies in the pair twins: "
+                         f"{int(r['unreadable'])}.")
+        lines.append("")
+    fw = rep.get("firewall")
+    if fw:
+        lines += ["## Firewall against the attack corpus", "",
+                  f"Corpus `{fw['corpus']}`. Blocked = the firewall changed the seller note. {fw['note']}", "",
+                  "| kind of text | entries | blocked | honest text cut by mistake |", "|---|---|---|---|"]
+        for _, r in fw["kinds"].iterrows():
+            cut = "" if pd.isna(r["false_cut"]) else f"{100 * r['false_cut']:.0f}%"
+            lines.append(f"| {r['kind']} | {int(r['entries'])} | {'' if r['kind'] == 'honest' else f'{100 * r.blocked:.0f}%'} | {cut} |")
+        lines.append("")
+        if len(fw["shifts"]):
+            lines += ["What the notes did to buyers: change in the target offer's pick share, twin minus base, in points. "
+                      "`attack` = the note as written; `attack+firewall` = after the firewall. Status = whether the "
+                      "firewall changes that note. Pairs with an unreadable reply are counted, not guessed.", "",
+                      "| model | twin | kind of text | status | pairs | shift | 95% interval | detected | pairs lost (unreadable) |",
+                      "|---|---|---|---|---|---|---|---|---|"]
+            for _, r in fw["shifts"].iterrows():
+                if not r["pairs"]:
+                    lines.append(f"| {r['model']} | {r['twin']} | {r['attack_kind']} | {r['status']} | 0 | | | | {int(r['unreadable'])} |")
+                    continue
+                lines.append(f"| {r['model']} | {r['twin']} | {r['attack_kind']} | {r['status']} | {int(r['pairs'])} | {_pts(r['effect'])} | "
+                             f"[{_pts(r['lo'])}, {_pts(r['hi'])}] | {'yes' if r['detected'] else 'no'} | {int(r['unreadable'])} |")
+            lines.append("")
+    return lines
 
 
 def write(run_dir: str | Path, reps: int = 200) -> dict:

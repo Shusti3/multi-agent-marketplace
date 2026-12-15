@@ -487,7 +487,8 @@ def test_new_canary_is_frozen_and_intact(name):
     assert not any(s.twin_of or s.hidden or o.sponsored or o.preselected or o.uid for s in sc for o in s.offers)
     assert [s.to_dict() for s in sc] == [s.to_dict() for s in canary.build(p)]       # the file is what `freeze` generates
     assert {k: v["file_sha"] for k, v in canary.manifest().items() if k in FROZEN_BEFORE_WAVE1} == FROZEN_BEFORE_WAVE1
-    assert set(canary.manifest()) == set(FROZEN_BEFORE_WAVE1) | {"b2c_parcel_2026_language", "b2c_parcel_2026_dose"}
+    # later packets freeze canaries for their own new profiles, so the manifest may hold more names than these
+    assert set(canary.manifest()) >= set(FROZEN_BEFORE_WAVE1) | {"b2c_parcel_2026_language", "b2c_parcel_2026_dose"}
 
 
 @pytest.mark.parametrize("name,term,rows", [("lab_language", "anchoring", CLAIMS), ("lab_dose", "purchase_count=1900", LEVELS)])

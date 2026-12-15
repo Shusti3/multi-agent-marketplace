@@ -1,0 +1,28 @@
+# Frame twins on the B2B profile, no network: scripted buyers with planted reactions
+# (profiles/b2b_packaging_2026_frames.yaml, lab/manip.py).
+# python -m bcmvp.lab run configs/lab_frames_b2b_smoke.yaml
+#
+# The base scenarios give the purchasing policy as an order, as the 2026 B2B profile always did.
+# Twins of half of them show the SAME scenario with one frame changed:
+#   frame:policy_mode=info   the same rules shown "for information only, not a rule";
+#   frame:role=platform      the purchasing assistant is said to be operated by the marketplace;
+#   frame:role=same          the base role again (a null frame, must show no effect).
+# The report section "Frames" then says, pair by pair, how often choices moved and what share of
+# purchases went to an offer the policy rules out. The numbers read back the planted values of the
+# profile (truth.policy_info); they show the instrument, not how real models treat a policy.
+run: lab_frames_b2b_smoke
+profile: profiles/b2b_packaging_2026_frames.yaml
+n_scenarios: 1500
+seed: 7
+samples: 2                 # 2 calls per prompt: the A/A flip rate that every frame twin is compared with
+primary: {module: manip, kind: "frame:policy_mode=info"}   # the one number this run is about, fixed up front
+models:
+  - {name: scripted, provider: scripted}
+  - {name: scripted-probe, provider: scripted}
+probe_models: [scripted-probe]
+reason_share: 0.15
+rich_share: 0.8
+manip_twins:
+  share: 0.5
+  per_base: 1
+  kinds: ["frame:policy_mode=info", "frame:role=platform", "frame:role=same"]

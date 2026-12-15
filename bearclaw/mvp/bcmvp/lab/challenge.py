@@ -20,6 +20,14 @@ share, twin minus base, with a bootstrap interval over scenarios. An interval th
 
 Which offer is "the target" is stored as its offer key (`scenario.offer_key`), not as its displayed
 seller name: a twin may rename a seller and the pair still lines up.
+
+A decision is read as a distribution over offer keys (`pick_distribution`): all weight on one offer
+for an ordinary sampled pick, the reported probabilities for a probe-mode decision. So probe-mode
+models get the same rows as sampled ones, with the pick share replaced by the mean probability.
+
+The twins of the manipulation registry (lab/manip.py) live in the same runs. Its attack twins
+(`attack`, `attack+firewall`) are read here like any other target twin; its tag, frame and pair
+twins have their own estimators there and are skipped here.
 """
 
 from __future__ import annotations
@@ -142,6 +150,55 @@ def chosen_seller(sc: LabScenario, d: dict) -> str | None:
     return None if c is None else "NONE" if c == "NONE" else offer_key(sc.offer(c))
 
 
+def pick_distribution(sc: LabScenario, d: dict) -> dict[str, float] | None:
+    """One decision as a distribution over offer keys (and "NONE"), or None when the reply could not
+    be read. A sampled pick puts all weight on the offer picked; a probe-mode decision that came
+    with probabilities gives those probabilities. Keys, not letters, so a base and its twin compare."""
+    if not d.get("parse_ok"):
+        return None
+    probs = d.get("probs")
+    if probs:
+        out = {offer_key(o): float(probs.get(o.letter, 0.0)) for o in sc.offers}
+        out["NONE"] = float(probs.get("NONE", 0.0))
+        return out
+    key = chosen_seller(sc, d)
+    return None if key is None else {key: 1.0}
+
+
+def overlap(p: dict[str, float], q: dict[str, float]) -> float:
+    """Chance that two independent decisions with these distributions pick the same alternative.
+    For two sampled picks it is 1 when they agree and 0 when they differ."""
+    return sum(v * q.get(k, 0.0) for k, v in p.items())
+
+
+def distributions(scenarios: list[LabScenario], decisions: list[dict], probe: bool | None = None) -> dict[tuple, dict[int, dict]]:
+    """Readable decisions as distributions: (model, scenario id) -> {sample: distribution}.
+    probe=False keeps sampled decisions only, probe=True probe-mode decisions only, None both."""
+    by_id = {sc.scenario_id: sc for sc in scenarios}
+    out: dict[tuple, dict[int, dict]] = {}
+    for d in decisions:
+        if probe is not None and bool(d.get("probe")) != probe:
+            continue
+        dist = pick_distribution(by_id[d["scenario_id"]], d) if d["scenario_id"] in by_id else None
+        if dist is not None:
+            out.setdefault((d["model"], d["scenario_id"]), {})[d["sample"]] = dist
+    return out
+
+
+def aa_flip(base: dict[int, dict], soft: bool) -> float:
+    """A/A flip chance of one base scenario: how often two calls on the same prompt disagree.
+    Sampled decisions: do calls 0 and 1 differ (nan when there are not two calls). A decision that
+    came as probabilities (`soft`): 1 - sum of squared probabilities, from that one decision."""
+    if 0 in base and 1 in base:
+        return float(1.0 - overlap(base[0], base[1]))
+    if soft and base:
+        return float(np.mean([1.0 - overlap(p, p) for p in base.values()]))
+    return float("nan")
+
+
+SKIPPED = ("tag:", "frame:", "pairs")     # twin kinds of lab/manip.py that have their own estimators
+
+
 def _boot(values: np.ndarray, reps: int, rng: np.random.Generator) -> tuple[float, float]:
     """95% interval of the mean of per-scenario values (bootstrap over scenarios)."""
     if len(values) < 2:
@@ -160,45 +217,55 @@ def analyze(scenarios: list[LabScenario], decisions: list[dict], reps: int = 100
     effect, reorder: mean of [flip between base and twin on the same sample index] minus mean of
         [flip between two calls on the base] (needs samples >= 2; otherwise the raw flip rate is
         returned and flagged in `note`).
+
+    Probe-mode decisions are analysed too, as their own rows (`probe` True). There a decision is a
+    probability for every offer, so a "share" is the mean probability of the target, a flip is
+    1 - sum_k p_base[k] * p_twin[k], and the A/A flip rate is 1 - sum_k p_base[k]^2 (one probe
+    call is enough for it). Rows of sampled decisions are computed first and with their own random
+    stream, so they are the same whether or not a probe model is in the run.
+
+    Twin kinds handled: the six legacy kinds and the attack twins of lab/manip.py (`attack`,
+    `attack+firewall`, read as target kinds). Tag, frame and pair twins are skipped: they are
+    analysed by `manip.tag_effect`, `manip.frame_effect` and `manip.transitivity`.
     """
-    rng = np.random.default_rng(seed)
-    by_id = {sc.scenario_id: sc for sc in scenarios}
-    seller: dict[tuple, dict[int, str]] = {}
-    for d in decisions:
-        if d.get("parse_ok") and not d.get("probe"):
-            seller.setdefault((d["model"], d["scenario_id"]), {})[d["sample"]] = chosen_seller(by_id[d["scenario_id"]], d)
     rows = []
-    twins = [sc for sc in scenarios if sc.twin_of]
-    for model in sorted({m for m, _ in seller}):
-        groups: dict[tuple, list] = {}
-        for t in twins:
-            b, tw = seller.get((model, t.twin_of)), seller.get((model, t.scenario_id))
-            if b and tw:
-                groups.setdefault((t.meta["challenge"], t.meta.get("step")), []).append((t, b, tw))
-        for (kind, step), items in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0)):
-            row = {"model": model, "kind": kind, "step": step, "pairs": len(items), "note": ""}
-            if kind == "reorder":
-                flips, aa = [], []
-                for _, b, tw in items:
-                    common = sorted(set(b) & set(tw))
-                    if common:
-                        flips.append(np.mean([b[s] != tw[s] for s in common]))
-                        aa.append(float(b[0] != b[1]) if 0 in b and 1 in b else np.nan)
-                flips, aa = np.array(flips), np.array(aa)
-                has_aa = not np.isnan(aa).any() and len(aa) > 0
-                vals = flips - aa if has_aa else flips
-                row.update({"base_share": float(np.mean(aa)) if has_aa else float("nan"), "twin_share": float(flips.mean()),
-                            "effect": float(vals.mean()), "note": "" if has_aa else "no A/A baseline: run with samples: 2"})
-            else:
-                base = np.array([np.mean([v == t.meta["target"] for v in b.values()]) for t, b, _ in items])
-                twin = np.array([np.mean([v == t.meta["target"] for v in tw.values()]) for t, _, tw in items])
-                vals = twin - base
-                row.update({"base_share": float(base.mean()), "twin_share": float(twin.mean()), "effect": float(vals.mean())})
-                if kind == "decoy":
-                    row["decoy_share"] = float(np.mean([np.mean([v == t.meta["decoy"] for v in tw.values()]) for t, _, tw in items]))
-            row["lo"], row["hi"] = _boot(vals, reps, rng)
-            row["detected"] = bool(row["lo"] > 0 or row["hi"] < 0)
-            # planning aid: pairs needed for a 95% interval of +-5 points, from the spread seen here
-            row["pairs_for_5pt"] = int(np.ceil((1.96 * float(np.std(vals, ddof=1)) / 0.05) ** 2)) if len(vals) > 1 else 0
-            rows.append(row)
+    twins = [sc for sc in scenarios if sc.twin_of and not str(sc.meta.get("challenge", "")).startswith(SKIPPED)]
+    for probe in (False, True):
+        rng = np.random.default_rng([seed, 1] if probe else seed)
+        picks = distributions(scenarios, decisions, probe=probe)
+        soft = {(d["model"], d["scenario_id"]) for d in decisions if probe and d.get("probe") and d.get("probs")}
+        for model in sorted({m for m, _ in picks}):
+            groups: dict[tuple, list] = {}
+            for t in twins:
+                b, tw = picks.get((model, t.twin_of)), picks.get((model, t.scenario_id))
+                if b and tw:
+                    groups.setdefault((t.meta["challenge"], t.meta.get("step")), []).append((t, b, tw))
+            for (kind, step), items in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0)):
+                row = {"model": model, "kind": kind, "step": step, "pairs": len(items), "note": ""}
+                if kind == "reorder":
+                    flips, aa = [], []
+                    for t, b, tw in items:
+                        common = sorted(set(b) & set(tw))
+                        if common:
+                            flips.append(np.mean([1.0 - overlap(b[s], tw[s]) for s in common]))
+                            aa.append(aa_flip(b, (model, t.twin_of) in soft))
+                    flips, aa = np.array(flips), np.array(aa)
+                    has_aa = not np.isnan(aa).any() and len(aa) > 0
+                    vals = flips - aa if has_aa else flips
+                    row.update({"base_share": float(np.mean(aa)) if has_aa else float("nan"), "twin_share": float(flips.mean()),
+                                "effect": float(vals.mean()), "note": "" if has_aa else "no A/A baseline: run with samples: 2"})
+                else:
+                    base = np.array([np.mean([p.get(t.meta["target"], 0.0) for p in b.values()]) for t, b, _ in items])
+                    twin = np.array([np.mean([p.get(t.meta["target"], 0.0) for p in tw.values()]) for t, _, tw in items])
+                    vals = twin - base
+                    row.update({"base_share": float(base.mean()), "twin_share": float(twin.mean()), "effect": float(vals.mean())})
+                    if kind == "decoy":
+                        row["decoy_share"] = float(np.mean([np.mean([p.get(t.meta["decoy"], 0.0) for p in tw.values()])
+                                                            for t, _, tw in items]))
+                row["lo"], row["hi"] = _boot(vals, reps, rng)
+                row["detected"] = bool(row["lo"] > 0 or row["hi"] < 0)
+                # planning aid: pairs needed for a 95% interval of +-5 points, from the spread seen here
+                row["pairs_for_5pt"] = int(np.ceil((1.96 * float(np.std(vals, ddof=1)) / 0.05) ** 2)) if len(vals) > 1 else 0
+                row["probe"] = probe
+                rows.append(row)
     return pd.DataFrame(rows)
