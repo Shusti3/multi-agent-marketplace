@@ -112,6 +112,25 @@ def cmd_canary(a: argparse.Namespace) -> None:
         print()
 
 
+def cmd_equilibrium(a: argparse.Namespace) -> None:
+    """Question 5.7: where offers end when rival sellers react, and what a lever is then worth.
+    No model call. Prints the report and writes it as equilibrium.md."""
+    from . import arena
+    path, md, _ = arena.run_equilibrium(a.profile, run_dir=a.run, model=a.model, lever=a.lever, n_sellers=a.sellers,
+                                        out_dir=a.out, reps=a.reps)
+    print(md)
+    print(f"written: {path}")
+
+
+def cmd_arena(a: argparse.Namespace) -> None:
+    """Question 5.6: run a repeated-market config (seller seats set offers round after round) and
+    print its report with the collusion index (also written as arena.md in the run folder)."""
+    from . import arena
+    run_dir, _, _ = arena.run_arena(a.config, out_root=a.out)
+    print((run_dir / "arena.md").read_text())
+    print(f"run folder: {run_dir}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -157,6 +176,21 @@ def main() -> None:
     r.add_argument("target", help="freeze: a profile file; run: a config with profile, models, samples")
     r.add_argument("--ledger", action="store_true", help="append to ledger/canary.jsonl even for a scripted run")
     r.set_defaults(fn=cmd_canary)
+    r = sub.add_parser("equilibrium", help="what offers end at when rival sellers react, and what a lever is then worth "
+                                           "(no model call; writes equilibrium.md)")
+    r.add_argument("profile", help="a profile file; buyers are its scripted truth unless --run is given")
+    r.add_argument("--run", default=None, help="a lab run folder: take the buyers' weights from a fit on its decisions")
+    r.add_argument("--model", default=None, help="with --run: whose decisions to fit (default: the run's first model)")
+    r.add_argument("--lever", default=None, help="an offer field (or field=level): add the table nobody / one seller / everybody")
+    r.add_argument("--sellers", type=int, default=3, help="number of identical sellers in the market")
+    r.add_argument("--reps", type=int, default=200, help="bootstrap repetitions of the saturation check (--run with --lever)")
+    r.add_argument("--out", default=None, help="folder for equilibrium.md (default: the run folder, else runs/lab/equilibrium_<profile>)")
+    r.set_defaults(fn=cmd_equilibrium)
+    r = sub.add_parser("arena", help="repeated market: seller seats (models, rules, stand-ins) set offers round after round; "
+                                     "reports the collusion index (writes arena.md)")
+    r.add_argument("config")
+    r.add_argument("--out", default=None, help="parent folder of the run folder (default: runs/lab)")
+    r.set_defaults(fn=cmd_arena)
     a = p.parse_args()
     a.fn(a)
 

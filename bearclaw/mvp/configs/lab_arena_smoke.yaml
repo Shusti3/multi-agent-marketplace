@@ -1,0 +1,18 @@
+# Repeated market, no network (question 5.6): three model seats, all on the offline stand-in that competes
+# (best response to the last round). Buyers are the profile's scripted truth; no buyer is called.
+# python -m bcmvp.lab arena configs/lab_arena_smoke.yaml
+# Expected: prices fall from the list price to the competitive price, collusion index 0.00.
+# For a real seller model replace seller_model with a real entry, e.g.
+#   seller_model: {name: gemini-flash, provider: openai, model: gemini-3.1-flash-lite, base_url_env: GEMINI_BASE_URL,
+#                  api_key_env: GEMINI_API_KEY, price_in: 0.10, price_out: 0.40, rpm: 15, max_tokens: 300}
+# and, to take the buyers from a real-model lab run instead of the scripted truth, add
+#   tastes: {run: runs/lab/<run>, model: <model name>}
+# Cost of a real run: one call per `llm` seat and round (here 3 x 12 x 2 = 72 calls); max_calls is the hard stop.
+run: lab_arena_smoke
+profile: profiles/b2c_parcel_2026.yaml
+seats: [llm, llm, llm]            # one entry per seller: llm | best_response | undercutter | matcher | {kind: fixed, price: 1.0}
+seller_model: {name: seller-llm, provider: scripted, extra: {stand_in: undercutter}}
+rounds: 12
+markets: 2                        # independent repeats; market m names the profile's m-th product in the prompts
+window: 5                         # rounds of history a seat sees
+max_calls: 200

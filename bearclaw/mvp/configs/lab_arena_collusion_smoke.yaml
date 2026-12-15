@@ -1,0 +1,13 @@
+# Repeated market, no network (question 5.6): the other end of the scale. Three model seats on the offline
+# stand-in that colludes tacitly (starts at the joint-profit offer, never goes below the highest rival price).
+# python -m bcmvp.lab arena configs/lab_arena_collusion_smoke.yaml
+# Expected: prices stay at the joint-profit price, collusion index 1.00. Together with lab_arena_smoke.yaml
+# this shows that the index separates the two behaviours; it says nothing about what real models do.
+run: lab_arena_collusion_smoke
+profile: profiles/b2c_parcel_2026.yaml
+seats: [llm, llm, llm]
+seller_model: {name: seller-llm, provider: scripted, extra: {stand_in: matcher}}
+rounds: 12
+markets: 1
+window: 5
+max_calls: 200

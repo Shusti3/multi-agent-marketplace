@@ -661,6 +661,7 @@ def check_policy_info() -> dict:
             "bought_against_preference": float(st["leak"])}
 
 
+from . import arena  # noqa: E402,F401  (registers the known-answer checks of the market loop, which live in arena.py)
 
 
 def run_all(verbose: bool = False) -> bool:
