@@ -608,8 +608,8 @@ def test_lab_llm_client_works_through_the_gate_unchanged(env, monkeypatch):
 def test_every_lab_vm_config_model_passes_the_real_allowlist(env, monkeypatch):
     """Each model entry of the lab's configs/vm_*.yaml, built by the lab's own loader and sent by the
     real lab client, passes the gate with the allowlist we ship (models.allow.yaml), and the fields
-    the lab relies on reach the provider unchanged (Claude: output_config.effort, no thinking;
-    GPT: max_completion_tokens and reasoning_effort)."""
+    the lab relies on reach the provider unchanged (every body has an output cap;
+    reasoning models: max_completion_tokens and reasoning_effort)."""
     mvp = Path(__file__).resolve().parents[3] / "mvp"
     cfgs = sorted((mvp / "configs").glob("vm_*.yaml")) if (mvp / "configs").exists() else []
     if not cfgs:
@@ -646,12 +646,12 @@ def test_every_lab_vm_config_model_passes_the_real_allowlist(env, monkeypatch):
     bad = {k: r.error for k, r in out.items() if r.error is not None}
     assert not bad, f"gate refused lab VM models: {bad}; log: {h.log()}"
     seen = [(s["body"].get("model") or s["path"], s["body"]) for s in h.fake.seen]
-    claude = [b for p, b in seen if "anthropic" in p]
-    assert claude and all(b.get("output_config") == {"effort": "low"} and "thinking" not in b for b in claude)
-    # Several entries may share one GPT id (e.g. gpt-sol at "low" and gpt-sol-minimal for question
-    # 1.5): every GPT body keeps its cap, and each entry's reasoning setting arrives unchanged.
-    gpt = [b for p, b in seen if p == "us.openai.gpt-6-sol"]
-    want = {(e.get("reasoning_effort") or (e.get("extra") or {}).get("reasoning_effort"))
-            for e in entries.values() if e.get("model") == "us.openai.gpt-6-sol"}
-    assert gpt and all(b["max_completion_tokens"] == 3000 for b in gpt)
-    assert {b.get("reasoning_effort") for b in gpt} >= {w for w in want if w} >= {"low"}
+    ids = {p for p, _ in seen}
+    assert ids == {e["model"] for e in entries.values()}, "every config model reached the provider"
+    # Reasoning models keep their cap and send their reasoning setting unchanged (e.g. gpt-oss at
+    # "low" and at "medium" for question 1.5); every body names an output cap.
+    for p, b in seen:
+        assert b.get("max_completion_tokens") or b.get("max_tokens"), p
+    want = {(e.get("extra") or {}).get("reasoning_effort") for e in entries.values()} - {None}
+    sent = {b.get("reasoning_effort") for _, b in seen} - {None}
+    assert sent == want
