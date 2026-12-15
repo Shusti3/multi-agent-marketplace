@@ -636,11 +636,13 @@ def test_every_lab_vm_config_model_passes_the_real_allowlist(env, monkeypatch):
     h, out = run(go())
     bad = {k: r.error for k, r in out.items() if r.error is not None}
     assert not bad, f"gate refused lab VM models: {bad}; log: {h.log()}"
-    bodies = {}
-    for s in h.fake.seen:
-        b = s["body"]
-        bodies[b.get("model") or s["path"]] = b
-    claude = [b for p, b in bodies.items() if "anthropic" in p]
+    seen = [(s["body"].get("model") or s["path"], s["body"]) for s in h.fake.seen]
+    claude = [b for p, b in seen if "anthropic" in p]
     assert claude and all(b.get("output_config") == {"effort": "low"} and "thinking" not in b for b in claude)
-    gpt = bodies["us.openai.gpt-6-sol"]
-    assert gpt["max_completion_tokens"] == 3000 and gpt["reasoning_effort"] == "low"
+    # Several entries may share one GPT id (e.g. gpt-sol at "low" and gpt-sol-minimal for question
+    # 1.5): every GPT body keeps its cap, and each entry's reasoning setting arrives unchanged.
+    gpt = [b for p, b in seen if p == "us.openai.gpt-6-sol"]
+    want = {(e.get("reasoning_effort") or (e.get("extra") or {}).get("reasoning_effort"))
+            for e in entries.values() if e.get("model") == "us.openai.gpt-6-sol"}
+    assert gpt and all(b["max_completion_tokens"] == 3000 for b in gpt)
+    assert {b.get("reasoning_effort") for b in gpt} >= {w for w in want if w} >= {"low"}

@@ -59,6 +59,15 @@ models:
     rpm: 20
     concurrency: 4
 
+  - id: qwen.qwen3-32b-v1:0          # question 8.3 only (a small model as the buyer)
+    route: openai
+    price_in: 1.0        # ceiling; checked: no (small volume)
+    price_out: 4.0       # ceiling; checked: no
+    max_output_tokens: 1200
+    reasoning: [none]
+    rpm: 20
+    concurrency: 4
+
   - id: deepseek.v3.2
     route: openai
     price_in: 0.70  # Bedrock us-east-1 $0.62 (AWS Pricing API, standard) x1.1, rounded up; checked: 2026-12-15
