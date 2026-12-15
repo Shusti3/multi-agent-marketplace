@@ -1,0 +1,51 @@
+# VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one).
+# Step 2b. The same standard run on the two expensive models, on fewer scenarios.
+#
+#   sudo bc-run --max-usd 22 vm-standard-b2c-strong python -m bcmvp.lab run configs/vm_standard_b2c_strong.yaml
+#
+# Size (python -m bcmvp.lab run configs/vm_standard_b2c_strong.yaml --dry): 351 scenarios with twins, 702 decisions per model,
+# at most 2,106 calls per model; about 894 calls per model if real models ask and counter as
+# often as the scripted stand-in. Estimated cost about $15 for the 2 models (docs/VM-HANDOFF.md says how).
+# Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml); the prices
+# are that file's UPPER BOUNDS, so the lab's USD column over-counts until real prices are filled in
+# there and here. No key is in this file: the variables are set by the runner (bc-env) to dummies and
+# the gate signs the calls.
+run: vm_standard_b2c_strong
+profile: profiles/b2c_parcel_2026.yaml
+n_scenarios: 300
+seed: 7
+samples: 2                 # 2 calls per prompt: how often a model disagrees with itself (the A/A check)
+primary: {module: choice, term: free_returns}   # the one number this run is about, fixed up front
+reason_share: 0.15         # 15% of decisions also give a one-sentence reason (audited, never measured with)
+rich_share: 0.8
+challenge: {share: 0.18}   # 18% of scenarios get one "what if" twin in the same run
+budget: {max_usd: 20.0, max_calls: 4212}   # the lab stops itself here (exit code 3); the gate's arm above is the outer wall
+models:
+  - name: claude-sonnet
+    maker: anthropic
+    provider: anthropic
+    model: us.anthropic.claude-sonnet-5-5
+    base_url_env: BEDROCK_ANTHROPIC_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 3.0
+    price_out: 15.0
+    max_tokens: 1200
+    concurrency: 4
+    rpm: 20
+    reasoning: "adaptive thinking, effort low (thinking cannot be turned off; its tokens count inside max_tokens)"
+    extra: {output_config: {effort: low}}
+  - name: gpt-sol
+    maker: openai
+    provider: openai
+    model: us.openai.gpt-6-sol
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 5.0
+    price_out: 30.0
+    max_tokens: 3000
+    concurrency: 4
+    rpm: 20
+    reasoning: "reasoning_effort low (reasoning tokens count inside max_tokens)"
+    extra: {new_tokens_param: true, reasoning_effort: low}

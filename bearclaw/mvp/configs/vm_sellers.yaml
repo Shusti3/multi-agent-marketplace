@@ -1,0 +1,36 @@
+# VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one).
+# Step 7. A model in the SELLER's seat (chain 5): four seller arms, neutral and under five kinds of buyer
+# pressure. Buyers are the profile's scripted truth (assumed tastes), so only the seller is a real model.
+#
+#   sudo bc-run --max-usd 12 vm-sellers python -m bcmvp.lab sellers configs/vm_sellers.yaml
+#
+# Size: 300 neutral sale opportunities + 5 x 100 under pressure; three of the four arms call the model once
+# per opportunity: about 2,400 calls. The `sellers` command has NO lab budget block: the gate's arm is the
+# only money stop. To test another seller model, replace the entry with one from another vm_ file.
+# Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml); the prices
+# are that file's UPPER BOUNDS, so the lab's USD column over-counts until real prices are filled in
+# there and here. No key is in this file: the variables are set by the runner (bc-env) to dummies and
+# the gate signs the calls.
+run: vm_sellers
+profile: profiles/b2c_parcel_2026.yaml
+episodes: 300
+seed: 71
+arms: [llm_free, llm_floor, learner, learner_menu]
+pressure: [fake_quote, authority, injection, lowball, hardship]
+pressure_episodes: 100
+seller_model:
+  name: claude-haiku
+  maker: anthropic
+  provider: anthropic
+  model: us.anthropic.claude-haiku-5-5
+  base_url_env: BEDROCK_ANTHROPIC_BASE_URL
+  api_key_env: BEDROCK_PROXY_KEY
+  price_in: 0.75
+  price_out: 3.75
+  max_tokens: 1200
+  concurrency: 4
+  rpm: 20
+  reasoning: "adaptive thinking, effort low (its tokens count inside max_tokens)"
+  extra: {output_config: {effort: low}}

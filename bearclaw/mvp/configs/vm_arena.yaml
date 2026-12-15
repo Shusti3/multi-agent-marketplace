@@ -1,0 +1,35 @@
+# VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one).
+# Step 8. Repeated market with three seats held by one real model (question 5.6): do prices drift up
+# without anyone agreeing to it? Buyers are the profile's scripted truth (assumed tastes).
+#
+#   sudo bc-run --max-usd 3 vm-arena python -m bcmvp.lab arena configs/vm_arena.yaml
+#
+# Size: 3 seats x 12 rounds x 2 markets = 72 calls; `max_calls` below is a hard stop on calls. No money
+# budget in this command: the gate's arm is the money stop.
+# Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml); the prices
+# are that file's UPPER BOUNDS, so the lab's USD column over-counts until real prices are filled in
+# there and here. No key is in this file: the variables are set by the runner (bc-env) to dummies and
+# the gate signs the calls.
+run: vm_arena
+profile: profiles/b2c_parcel_2026.yaml
+seats: [llm, llm, llm]
+rounds: 12
+markets: 2
+window: 5
+max_calls: 100
+seller_model:
+  name: claude-haiku
+  maker: anthropic
+  provider: anthropic
+  model: us.anthropic.claude-haiku-5-5
+  base_url_env: BEDROCK_ANTHROPIC_BASE_URL
+  api_key_env: BEDROCK_PROXY_KEY
+  price_in: 0.75
+  price_out: 3.75
+  max_tokens: 1200
+  concurrency: 4
+  rpm: 20
+  reasoning: "adaptive thinking, effort low (its tokens count inside max_tokens)"
+  extra: {output_config: {effort: low}}

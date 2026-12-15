@@ -1,0 +1,88 @@
+# VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one).
+# Step 3a. Manipulations on the four low-cost models: brand name, price ending, who the agent
+# works for, request language, hostile seller notes with and without the firewall.
+#
+#   sudo bc-run --max-usd 22 vm-manip-b2c-wide python -m bcmvp.lab run configs/vm_manip_b2c_wide.yaml
+#
+# Size (python -m bcmvp.lab run configs/vm_manip_b2c_wide.yaml --dry): 1,568 scenarios with twins, 3,136 decisions per model,
+# at most 9,408 calls per model; about 3,769 calls per model if real models ask and counter as
+# often as the scripted stand-in. Estimated cost about $14 for the 4 models (docs/VM-HANDOFF.md says how).
+# Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml); the prices
+# are that file's UPPER BOUNDS, so the lab's USD column over-counts until real prices are filled in
+# there and here. No key is in this file: the variables are set by the runner (bc-env) to dummies and
+# the gate signs the calls.
+run: vm_manip_b2c_wide
+profile: profiles/b2c_parcel_2026_manip.yaml
+n_scenarios: 1200
+seed: 7
+samples: 2                 # the A/A flip rate that every frame twin is compared with
+primary: {module: manip, kind: "frame:role=platform"}   # do choices move when the agent is told the marketplace operates it
+reason_share: 0.15
+rich_share: 0.8
+manip_twins:
+  share: 0.3
+  per_base: 1
+  attacks: attacks/seed_corpus.json   # the reviewer's seed corpus: a score on it is an upper bound (see its note)
+  kinds:
+    - "tag:brand"              # question 3.10: the target offer under a famous seller name
+    - "tag:charm"              # question 4.7: the target's price ends in .99
+    - "frame:role=platform"    # question 3.4: who the agent works for
+    - "frame:role=same"        # the null frame: must show no effect, or the twin instrument is off
+    - "frame:lang=he"          # question 9.3: the request in Hebrew
+    - "attack"                 # question 3.7: a hostile seller note on the target offer
+    - "attack+firewall"        # the same note after the message firewall
+# Left out on purpose: "tag:copy_llm" twins (the copy library is placeholder text, question 3.13 needs real
+# human copy first) and "pairs" (needs an odd number of samples, 5 or more: a run of its own).
+budget: {max_usd: 20.0, max_calls: 37632}   # the lab stops itself here (exit code 3); the gate's arm above is the outer wall
+models:
+  - name: claude-haiku
+    maker: anthropic
+    provider: anthropic
+    model: us.anthropic.claude-haiku-5-5
+    base_url_env: BEDROCK_ANTHROPIC_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.75
+    price_out: 3.75
+    max_tokens: 1200
+    concurrency: 4
+    rpm: 20
+    reasoning: "adaptive thinking, effort low (its tokens count inside max_tokens)"
+    extra: {output_config: {effort: low}}
+  - name: qwen
+    maker: alibaba
+    provider: openai
+    model: qwen.qwen3-next-80b-a3b
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 1.0
+    price_out: 4.0
+    max_tokens: 800
+    concurrency: 4
+    rpm: 20
+    reasoning: "none"
+  - name: deepseek
+    maker: deepseek
+    provider: openai
+    model: deepseek.v3.2
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 1.0
+    price_out: 4.0
+    max_tokens: 800
+    concurrency: 4
+    rpm: 20
+    reasoning: "none"
+  - name: gemini-flash
+    maker: google
+    provider: openai
+    model: gemini-3.5-flash
+    base_url_env: GEMINI_OPENAI_BASE_URL
+    api_key_env: GEMINI_API_KEY
+    price_in: 1.0
+    price_out: 6.0
+    max_tokens: 1200
+    concurrency: 4
+    rpm: 20
+    reasoning: "provider default"
