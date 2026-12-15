@@ -160,7 +160,7 @@ scenarios.
 ## Which question is answered where
 
 One row per question. "Estimate" is the estimate of the whole config the question shares with the
-other questions of that config, not a cost of its own. `answers` (the commit after this file) reads
+other questions of that config, not a cost of its own. `answers` reads
 the run folders named here and writes one row per question with its value, interval, n and status.
 
 | # | Question | Pulse | Run folder under `runs/lab/` | Estimate of that run | Kill criterion | Note |
@@ -248,5 +248,10 @@ the run folders named here and writes one row per question with its value, inter
   wrote. Where a model wrote reasoning in front of a reply (`gpt-oss`), the reasoning is shown as
   its own turn. `--moves` keeps only decisions in which the buyer made a move; `--end unreadable`
   shows the replies the lab could not read. Every run records all of its calls in `dialogues.jsonl`.
+- `python -m bcmvp.lab answers runs/lab` writes `ANSWERS.md` and `answers.csv` under `runs/lab/`: one
+  row per question of the 72 (source run, metric, value with its 95% interval, n, status) and, at
+  the top, K1 to K5 with their status. Run it after all pulses, or after any pulse: a question whose
+  run is missing is `not run`, and a criterion whose deciding run is missing or was stopped early
+  is `waiting`.
 - `report.md`, `interpret.md`, `sellers.md`, `arena.md`, `survival.md`, `sensor.md`, `equilibrium.md`
   in the run folders hold the tables.

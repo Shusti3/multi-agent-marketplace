@@ -219,6 +219,19 @@ def cmd_sensor(a: argparse.Namespace) -> None:
         raise SystemExit(EXIT_BUDGET)
 
 
+def cmd_answers(a: argparse.Namespace) -> None:
+    """One row per question of the 72, from the run folders under a lab root: writes ANSWERS.md and
+    answers.csv (question, source run, metric, value with its interval, n, status, kill criterion)
+    and prints the status counts and K1 to K5. No model call; no run folder is changed."""
+    from . import answers
+    strong = tuple(x.strip() for x in a.strong.split(",") if x.strip()) if a.strong else answers.STRONG
+    out = answers.write(a.root, out=a.out, reps=a.reps, sources=answers.sources_from(a.map), ledger=a.ledger, strong=strong)
+    print(f"wrote {out['path']} and {out['csv']}")
+    print("questions: " + ", ".join(f"{k} {v}" for k, v in out["counts"].items()))
+    for k, v in out["kill"].items():
+        print(f"{k} ({v['kind']}): {v['status']}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(prog="bcmvp.lab")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -302,6 +315,16 @@ def main() -> None:
     r.add_argument("config")
     r.add_argument("--dry", action="store_true", help="make no call: print the number of different requests and calls")
     r.set_defaults(fn=cmd_sensor)
+    r = sub.add_parser("answers", help="one row per question of the 72 from the run folders under a root: ANSWERS.md, "
+                                       "answers.csv and the kill criteria K1 to K5 (no model call)")
+    r.add_argument("root", help="the folder that holds the run folders, e.g. runs/lab")
+    r.add_argument("--out", default=None, help="where the two files go (default: the root)")
+    r.add_argument("--reps", type=int, default=100, help="bootstrap repeats of the reports behind the numbers")
+    r.add_argument("--map", action="append", default=[], metavar="ID=RUN",
+                   help="read one question from another run folder, e.g. --map 4.1=vm_interpret_b2c_wide (repeatable)")
+    r.add_argument("--strong", default=None, help="the two models the kill criteria are decided on, comma separated (default: kimi,glm)")
+    r.add_argument("--ledger", default=None, help="the canary ledger file (default: found next to the root)")
+    r.set_defaults(fn=cmd_answers)
     a = p.parse_args()
     a.fn(a)
 

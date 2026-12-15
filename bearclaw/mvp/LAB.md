@@ -110,7 +110,7 @@ after step 14.
 | File | What it does | Imports from outside `bcmvp/lab/` |
 |---|---|---|
 | `__init__.py` | Package docstring only. | nothing |
-| `__main__.py` | The command line: one sub-command per tool (`run`, `report`, `ledger`, `selfcheck`, `fees`, `sellers`, `belief`, `survival`, `interpret`, `anchor`, `canary`, `equilibrium`, `arena`, `firewall`, `transcripts`, `sensor`). | nothing |
+| `__main__.py` | The command line: one sub-command per tool (`run`, `report`, `ledger`, `selfcheck`, `fees`, `sellers`, `belief`, `survival`, `interpret`, `anchor`, `canary`, `equilibrium`, `arena`, `firewall`, `transcripts`, `sensor`, `answers`). | nothing |
 | `profile.py` | Loads and validates a market profile; derives the model columns; holds the policy rules, the policy mode and the seller's contribution per order. | `modules/costs.py` (`CostModel`) |
 | `scenario.py` | The offer and scenario records, the offer key, keyed random draws, scenario generation, prompt rendering and reply formats. | nothing |
 | `buyers.py` | Scripted buyers: known tastes plus Gumbel noise, used to test every estimator against a known answer. | nothing |
@@ -138,6 +138,7 @@ after step 14.
 | `reply.py` | Cuts reasoning that a model wrote in front of its answer (`<reasoning>...</reasoning>`, as `openai.gpt-oss-120b` does) off every reply before the lab reads it; `AnswerOnly` wraps the client in `run`, `sellers`, `arena`, `sensor` and `canary` (added 2026-12-15, before the first paid run). | nothing |
 | `transcripts.py` | `Recorder` writes every call of a run, word for word, to `dialogues.jsonl`; the `transcripts` command turns a sample of them, spread over model and condition, into `transcripts.md` and `transcripts.html` (added 2026-12-15). | nothing |
 | `sensor.py` | Question 6.1: a model in the sensor's seat of the belief box, scored on how well it reads buyer type and intent from the request (`sensor` command, added 2026-12-15). | `core/llm.py` (`LLMClient`, `ModelSpec`, `parse_json_reply`) |
+| `answers.py` | The `answers` command: one row per question of the 72 from the run folders under a lab root (`ANSWERS.md`, `answers.csv`: source run, metric, value with interval, n, status), the ten numbers that used to be computed by hand, and the kill criteria K1 to K5 as `docs/KILL-CRITERIA.md` defines them. Reads run folders only; calls no model and changes no run (added 2026-12-15). | `analysis/clogit.py` |
 
 The package docstring in `__init__.py` names only three shared modules (`core.llm`,
 `analysis.clogit`, `modules.costs`). The table above is the checked list.
