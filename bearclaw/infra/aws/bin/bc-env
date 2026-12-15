@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Source me:  . bc-env   (bc-run does it for you)
+# Points the lab's model entries at the model gate on 127.0.0.1:8787. The lab never holds a real key:
+#   Bedrock  -> the gate signs with the VM role;  Gemini / Azure -> the gate adds the key it holds
+#   (SSM /bearclaw/gate/*, readable only by root and the gate). Every *_API_KEY below is a dummy.
+# The lab user cannot reach any address except loopback (bc-egress-lock), so a model entry that
+# points anywhere else fails at once instead of spending.
+. /etc/bearclaw.env
+export AWS_REGION="$BC_REGION" AWS_DEFAULT_REGION="$BC_REGION"
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+_gate="http://127.0.0.1:8787"
+export BEDROCK_OPENAI_BASE_URL="$_gate/openai/v1"
+export BEDROCK_ANTHROPIC_BASE_URL="$_gate/anthropic"
+export GEMINI_OPENAI_BASE_URL="$_gate/gemini"
+export AZURE_OPENAI_BASE_URL="$_gate/azure"
+export BEDROCK_PROXY_KEY="dummy-the-gate-signs" GEMINI_API_KEY="dummy-the-gate-holds-it" \
+       AZURE_OPENAI_API_KEY="dummy-the-gate-holds-it" OPENAI_API_KEY="dummy-no-direct-calls" \
+       ANTHROPIC_API_KEY="dummy-no-direct-calls"
+unset _gate
+export PATH="/opt/bearclaw/lab-venv/bin:$PATH" VIRTUAL_ENV=/opt/bearclaw/lab-venv PYTHONPATH=.

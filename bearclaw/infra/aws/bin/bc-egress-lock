@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# The lab user may talk only to loopback (the gate on 127.0.0.1:8787). Blocks the instance metadata
+# service (so no role credentials), S3, SSM and every provider for lab processes. Root and the gate
+# are not affected. Set BC_LAB_EGRESS=open in /etc/bearclaw.env to lift it (not recommended).
+set -euo pipefail
+. /etc/bearclaw.env
+nft delete table inet bearclaw 2>/dev/null || true
+if [ "${BC_LAB_EGRESS:-locked}" = open ]; then echo "lab egress OPEN (BC_LAB_EGRESS=open)"; exit 0; fi
+uid=$(id -u lab)
+nft -f - <<NFT
+table inet bearclaw {
+  chain out {
+    type filter hook output priority 0; policy accept;
+    meta skuid $uid oifname != "lo" counter reject comment "lab user: loopback only"
+  }
+}
+NFT
+echo "lab egress locked to loopback (uid $uid)"

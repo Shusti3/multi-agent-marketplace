@@ -1,0 +1,18 @@
+# /etc/logrotate.d/bearclaw: the gate usage log is the audit trail; keep 12 weeks, compressed.
+/var/log/bearclaw/*.jsonl /var/log/bearclaw-bootstrap.log {
+    weekly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
+/data/logs/*.log {
+    monthly
+    rotate 6
+    compress
+    missingok
+    notifempty
+    copytruncate
+}

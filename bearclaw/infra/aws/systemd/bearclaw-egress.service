@@ -1,0 +1,12 @@
+[Unit]
+Description=BearClaw: lab user may reach loopback only (no metadata service, no providers)
+Before=bearclaw-proxy.service
+After=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/bc-egress-lock
+
+[Install]
+WantedBy=multi-user.target

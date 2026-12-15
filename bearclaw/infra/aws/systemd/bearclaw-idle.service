@@ -1,0 +1,6 @@
+[Unit]
+Description=BearClaw idle stop check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/bc-idle-check

@@ -1,0 +1,78 @@
+# Model gate allowlist (BC_MODELS_FILE). The gate refuses every model that is not listed here,
+# every request without an output cap or above max_output_tokens, and every reasoning setting not listed.
+# Nothing here is a secret.
+#
+# PRICES: deliberate UPPER BOUNDS until checked on https://aws.amazon.com/bedrock/pricing/ for us-east-1
+# (Anthropic first-party list price x1.5; others are round ceilings). An upper bound is the safe error:
+# the gate's ledger then over-counts and stops early; a low guess would let real spend pass the cap.
+# Replace with the real per-1M-token price and keep the "checked" date when you do.
+#
+# MODEL IDS: all five Bedrock ids checked 2026-12-15 in account 604925221284, us-east-1, with
+#   aws bedrock list-foundation-models / list-inference-profiles (Qwen3 235B text and deepseek.v3-2 do not exist there).
+#
+# CAPS: hard walls across all runs on the VM, kept in BC_SPEND_STATE (survives restarts).
+#   daily_usd 25 and total_usd 75 match the $25 / $75 budget alarms. Raise them only on purpose.
+region: us-east-1
+caps:
+  daily_usd: 25
+  total_usd: 75
+
+models:
+  # --- Bedrock, Anthropic wire format. Sonnet 5.5 cannot turn thinking off; thinking tokens are output
+  #     tokens and stay under max_output_tokens, so the cap below is also the thinking cap.
+  - id: us.anthropic.claude-sonnet-5-5
+    route: anthropic
+    price_in: 3.0        # first-party $2 (2026-11 list) x1.5; checked: no
+    price_out: 15.0      # first-party $10 x1.5; checked: no
+    max_output_tokens: 1200
+    reasoning: [none, low]
+    rpm: 20              # new accounts get 2-3 RPM until the quota increase lands; the gate paces below it
+    concurrency: 4
+
+  - id: us.anthropic.claude-haiku-5-5
+    route: anthropic
+    price_in: 0.75       # first-party $0.10 (<=100K prompt; $0.50 above) -> ceiling of the high band x1.5
+    price_out: 3.75      # first-party $0.50 ($2.50 above 100K) x1.5; checked: no
+    max_output_tokens: 1200
+    reasoning: [none, low]
+    rpm: 20
+    concurrency: 4
+
+  # --- Bedrock, OpenAI wire format (ids to confirm with `bc-models gpt|qwen|deepseek`)
+  - id: us.openai.gpt-6-sol
+    route: openai
+    price_in: 5.0        # ceiling, not a quote; checked: no
+    price_out: 30.0      # ceiling, not a quote; checked: no
+    max_output_tokens: 3000
+    reasoning: [none, minimal, low]
+    rpm: 20
+    concurrency: 4
+
+  - id: qwen.qwen3-next-80b-a3b
+    route: openai
+    price_in: 1.0        # ceiling; checked: no
+    price_out: 4.0       # ceiling; checked: no
+    max_output_tokens: 1200
+    reasoning: [none]
+    rpm: 20
+    concurrency: 4
+
+  - id: deepseek.v3.2
+    route: openai
+    price_in: 1.0        # ceiling; checked: no
+    price_out: 4.0       # ceiling; checked: no
+    max_output_tokens: 1200
+    reasoning: [none]
+    rpm: 20
+    concurrency: 4
+
+  # --- Gemini direct (key held by the gate only: SSM /bearclaw/gate/GEMINI_API_KEY). Set the provider-side
+  #     spend cap in Google AI Studio too; the gate is the second wall, not the only one.
+  - id: gemini-3.5-flash
+    route: gemini
+    price_in: 1.0        # ceiling; checked: no
+    price_out: 6.0       # ceiling; checked: no
+    max_output_tokens: 1200
+    reasoning: [none, low]
+    rpm: 20
+    concurrency: 4

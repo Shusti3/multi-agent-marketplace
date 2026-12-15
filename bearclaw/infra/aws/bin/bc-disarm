@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Lock paid model calls again:  sudo bc-disarm [label]   (with a label: only if that label armed)
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "run as root (sudo bc-disarm)"; exit 2; }
+arm=/run/bearclaw/arm.json
+[ -f "$arm" ] || { echo "not armed"; exit 0; }
+cur=$(jq -r '.label // ""' "$arm" 2>/dev/null || echo "")
+if [ $# -ge 1 ] && [ "$cur" != "$1" ]; then echo "armed by '$cur', not '$1': left as is"; exit 0; fi
+rm -f "$arm"
+logger -t bearclaw "disarmed ($cur)"
+echo "disarmed ($cur): paid calls are locked"

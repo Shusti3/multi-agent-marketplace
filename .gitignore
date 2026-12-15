@@ -236,3 +236,22 @@ bearclaw/mvp/runs/
 bearclaw/mvp/cache/
 __pycache__/
 .pytest_cache/
+
+# Secrets and local state that must never reach this public repo (added with bearclaw/infra/aws)
+.env.*
+!.env.example
+!*.env.example
+!packages/marketplace-visualizer/.env.development
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+.aws/
+credentials
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+bearclaw/infra/aws/spend-state.json
+bearclaw/infra/aws/proxy-usage.jsonl

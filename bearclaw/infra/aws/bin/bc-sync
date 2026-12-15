@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Copy results to S3: run folders, a consistent snapshot of every call cache, logs, job records,
+# proxy usage. Safe to run any time (timer every 15 min, after every job, before idle stop).
+# Never deletes anything in S3 (no --delete); the bucket is versioned.
+set -uo pipefail
+. /etc/bearclaw.env
+B="s3://$BC_BUCKET"; R=(--region "$BC_REGION" --only-show-errors)
+[ -f /var/lib/bearclaw-gate/spend.json ] && cp /var/lib/bearclaw-gate/spend.json /data/status/spend.json
+aws s3 sync /data/runs "$B/runs" "${R[@]}" --exclude '*.sqlite' --exclude '*.sqlite-wal' --exclude '*.sqlite-shm'
+find /data/cache /data/runs -name '*.sqlite' 2>/dev/null | while read -r db; do
+  rel="${db#/data/}"; snap="/data/snap/${rel//\//__}"
+  sqlite3 "$db" ".backup '$snap'" 2>/dev/null && aws s3 cp "$snap" "$B/sqlite/$rel" "${R[@]}"
+done
+aws s3 sync /data/logs "$B/logs" "${R[@]}"
+aws s3 sync /data/jobs "$B/jobs" "${R[@]}"
+aws s3 sync /data/status "$B/status" "${R[@]}"
+[ -f /var/log/bearclaw/proxy-usage.jsonl ] && aws s3 cp /var/log/bearclaw/proxy-usage.jsonl \
+  "$B/usage/proxy-usage-$(hostname -s).jsonl" "${R[@]}"
+date -u +%FT%TZ > /data/status/last-sync.txt

@@ -1,0 +1,428 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  BearClaw lab runner. One small VM that runs the bcmvp lab against model APIs (no GPU, no local
+  model), an S3 bucket for run folders and the call cache, a local Bedrock signing proxy (no API key
+  on disk), budget alerts plus a budget action that cuts Bedrock access at the cap, and an
+  operator group for remote control through SSM. No inbound ports. See README.md in this folder.
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Budget alerts and the budget-action notice go to this address.
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+  MonthlyBudgetUSD:
+    Type: Number
+    Default: 75
+    MinValue: 10
+    Description: >-
+      Monthly cap on gross AWS spend (credits NOT subtracted). Emails at $5, $25 and this cap (actual) and
+      at this cap (forecast); at the cap (actual) the budget action attaches a Deny-Bedrock policy to the
+      runner and the operators. Billing data lags by hours: the real-time wall is the model gate on the VM
+      (caps in models.allow.yaml); this budget is the second wall.
+  InstanceType:
+    Type: String
+    Default: t3.large
+    AllowedValues: [t3.medium, t3.large, t3.xlarge, m7i.large, m7i.xlarge, c7i.large, c7i.xlarge]
+    Description: 2 vCPU / 8 GB is enough; the work is waiting on model APIs.
+  VolumeGiB:
+    Type: Number
+    Default: 60
+    MinValue: 20
+    MaxValue: 500
+  RepoUrl:
+    Type: String
+    Default: git@github.com:Shusti3/bearclaw-lab.git
+    Description: >-
+      Private repo over SSH. The VM makes its own read-only deploy key at first boot (the private half
+      never leaves the VM) and publishes the public half to SSM /bearclaw/deploy/vm-public-key; add it
+      in GitHub > repo Settings > Deploy keys (read only). The VM retries the clone for 45 minutes.
+  LabRef:
+    Type: String
+    Default: bearclaw/mvp
+    Description: Branch (or tag / commit) of the lab code to check out.
+  InfraRef:
+    Type: String
+    Default: claude/project-thread-b6vg5l
+    Description: Branch that holds bearclaw/infra/aws (bootstrap, proxy, bc-* tools).
+  IdleStopMinutes:
+    Type: Number
+    Default: 90
+    MinValue: 15
+    Description: The VM stops itself after this many minutes with no bc-run job and no login.
+  MaxUptimeHours:
+    Type: Number
+    Default: 48
+    MinValue: 2
+    Description: The VM stops itself after this many hours up, even with a job running (unless keep-awake).
+  AnomalyAlertUSD:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: Cost Anomaly Detection emails when one day's unexpected spend is at least this many USD.
+  ExistingAnomalyMonitorArn:
+    Type: String
+    Default: ""
+    Description: >-
+      Leave empty to create an AWS-services anomaly monitor. If the account already has one (Billing >
+      Cost Anomaly Detection > Monitors), paste its ARN: an account allows only one services monitor.
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+
+Conditions:
+  CreateAnomalyMonitor: !Equals [!Ref ExistingAnomalyMonitorArn, ""]
+
+Resources:
+  # ---------- network: one public subnet, no inbound rules, no NAT (no hourly NAT cost) ----------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: bearclaw-lab}]
+  Igw:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{Key: Name, Value: bearclaw-lab}]
+  IgwAttach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw}
+  Subnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: bearclaw-lab}]
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{Key: Name, Value: bearclaw-lab}]
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttach
+    Properties: {RouteTableId: !Ref RouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Igw}
+  SubnetRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref Subnet, RouteTableId: !Ref RouteTable}
+  NoInbound:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: bearclaw lab runner - no inbound, all outbound (model APIs, GitHub, PyPI)
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - {IpProtocol: "-1", CidrIp: 0.0.0.0/0, Description: "model APIs, GitHub, PyPI, AWS endpoints"}
+      Tags: [{Key: Name, Value: bearclaw-lab}]
+
+  # ---------- storage: run folders, cache snapshots, status; versioned, never public ----------
+  ResultsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+      LifecycleConfiguration:
+        Rules:
+          - Id: old-versions-30d
+            Status: Enabled
+            NoncurrentVersionExpiration: {NoncurrentDays: 30}
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 7}
+      Tags: [{Key: Name, Value: bearclaw-lab}]
+
+  # ---------- the VM's identity: Bedrock, its bucket, its parameters, SSM ----------
+  RunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub bearclaw-lab-runner-${AWS::Region}
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: lab-runner
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: InvokeModels   # no streaming (the gate refuses it), only models and profiles
+                Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/*
+                  - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
+              - Sid: NoMarketplaceSubscriptions   # a paid Marketplace model is opened by a human, on purpose
+                Effect: Deny
+                Action: [aws-marketplace:Subscribe, aws-marketplace:Unsubscribe]
+                Resource: "*"
+              - Sid: ReadModelCatalog
+                Effect: Allow
+                Action: [bedrock:ListFoundationModels, bedrock:GetFoundationModel, bedrock:ListInferenceProfiles,
+                         bedrock:GetInferenceProfile]
+                Resource: "*"
+              - Sid: BucketList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt ResultsBucket.Arn
+              - Sid: BucketReadWrite
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub ${ResultsBucket.Arn}/*
+              - Sid: GateParameters   # provider keys the gate holds; the lab user cannot reach IMDS at all
+                Effect: Allow
+                Action: [ssm:GetParameter, ssm:GetParameters, ssm:GetParametersByPath]
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bearclaw/gate/*
+              - Sid: DecryptLabParameters
+                Effect: Allow
+                Action: kms:Decrypt
+                Resource: "*"
+                Condition:
+                  StringEquals: {kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"}
+              - Sid: PublishDeployPublicKey   # public half only; the private key stays on the VM disk
+                Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/bearclaw/deploy/vm-public-key
+              - Sid: SignalStack
+                Effect: Allow
+                Action: cloudformation:SignalResource
+                Resource: !Ref AWS::StackId
+  RunnerProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref RunnerRole]}
+
+  RunnerTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1, HttpEndpoint: enabled}
+        CreditSpecification: {CpuCredits: standard}   # t3 "unlimited" bills extra CPU credits; standard never does
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: {VolumeSize: !Ref VolumeGiB, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+        TagSpecifications:
+          - ResourceType: volume
+            Tags: [{Key: Name, Value: bearclaw-lab}]
+
+  Runner:
+    Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal: {Count: 1, Timeout: PT90M}
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref RunnerProfile
+      SubnetId: !Ref Subnet
+      SecurityGroupIds: [!Ref NoInbound]
+      InstanceInitiatedShutdownBehavior: stop
+      LaunchTemplate:
+        LaunchTemplateId: !Ref RunnerTemplate
+        Version: !GetAtt RunnerTemplate.LatestVersionNumber
+      Tags:
+        - {Key: Name, Value: bearclaw-lab}
+        - {Key: bearclaw, Value: lab-runner}
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # First boot only. Everything after the clone lives in the repo (bootstrap.sh) so it can be
+          # rerun with `sudo bc-update` without replacing the VM.
+          exec > >(tee -a /var/log/bearclaw-bootstrap.log) 2>&1
+          set -x
+          dnf install -y git aws-cfn-bootstrap
+          mkdir -p /opt/bearclaw
+          cat > /etc/bearclaw.env <<'ENV'
+          BC_REGION=${AWS::Region}
+          BC_BUCKET=${ResultsBucket}
+          BC_REPO_URL=${RepoUrl}
+          BC_LAB_REF=${LabRef}
+          BC_INFRA_REF=${InfraRef}
+          BC_IDLE_MIN=${IdleStopMinutes}
+          BC_MAX_UPTIME_H=${MaxUptimeHours}
+          BC_STACK=${AWS::StackName}
+          ENV
+          sed -i 's/^ *//' /etc/bearclaw.env
+          rc=1
+          install -d -m 700 /root/.ssh
+          [ -f /root/.ssh/bearclaw_deploy ] || ssh-keygen -q -t ed25519 -N "" -C "bearclaw-lab-vm" -f /root/.ssh/bearclaw_deploy
+          aws ssm put-parameter --region ${AWS::Region} --name /bearclaw/deploy/vm-public-key --type String \
+            --overwrite --value "$(cat /root/.ssh/bearclaw_deploy.pub)"
+          export GIT_SSH_COMMAND="ssh -i /root/.ssh/bearclaw_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          for _ in $(seq 1 90); do
+            git clone -c core.sshCommand="$GIT_SSH_COMMAND" --filter=blob:none "${RepoUrl}" /opt/bearclaw/repo && break
+            echo "clone failed: add /bearclaw/deploy/vm-public-key as a read-only deploy key; retrying in 30 s"
+            rm -rf /opt/bearclaw/repo; sleep 30
+          done
+          if [ -d /opt/bearclaw/repo/.git ] \
+             && git -C /opt/bearclaw/repo checkout -q "origin/${InfraRef}"; then
+            bash /opt/bearclaw/repo/bearclaw/infra/aws/bootstrap.sh && rc=0
+          fi
+          /opt/aws/bin/cfn-signal -e $rc --stack ${AWS::StackName} --resource Runner --region ${AWS::Region}
+
+  # ---------- spend guard: alerts, and Bedrock cut off at the cap ----------
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub bearclaw-lab-${AWS::Region}
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: {Amount: !Ref MonthlyBudgetUSD, Unit: USD}
+        CostTypes: {IncludeCredit: false, IncludeRefund: false}
+      NotificationsWithSubscribers:
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 5,
+                         ThresholdType: ABSOLUTE_VALUE}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 25,
+                         ThresholdType: ABSOLUTE_VALUE}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 25,
+                         ThresholdType: ABSOLUTE_VALUE}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+        - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100}
+          Subscribers: [{SubscriptionType: EMAIL, Address: !Ref AlertEmail}]
+  SpendAnomalyMonitor:
+    Type: AWS::CE::AnomalyMonitor
+    Condition: CreateAnomalyMonitor
+    Properties:
+      MonitorName: bearclaw-aws-services
+      MonitorType: DIMENSIONAL
+      MonitorDimension: SERVICE
+  SpendAnomalyAlert:
+    Type: AWS::CE::AnomalySubscription
+    Properties:
+      SubscriptionName: bearclaw-daily-anomaly
+      Frequency: DAILY
+      MonitorArnList:
+        - !If [CreateAnomalyMonitor, !GetAtt SpendAnomalyMonitor.MonitorArn, !Ref ExistingAnomalyMonitorArn]
+      Subscribers: [{Type: EMAIL, Address: !Ref AlertEmail}]
+      ThresholdExpression: !Sub >-
+        {"Dimensions": {"Key": "ANOMALY_TOTAL_IMPACT_ABSOLUTE", "MatchOptions": ["GREATER_THAN_OR_EQUAL"],
+        "Values": ["${AnomalyAlertUSD}"]}}
+  DenyBedrock:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Attached by the budget action at 100% of the monthly budget. Detach to resume.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Deny
+            Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream, bedrock:CallWithBearerToken]
+            Resource: "*"
+  BudgetActionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: budgets.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: attach-deny-bedrock
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [iam:AttachRolePolicy, iam:DetachRolePolicy]
+                Resource: !GetAtt RunnerRole.Arn
+              - Effect: Allow
+                Action: [iam:AttachGroupPolicy, iam:DetachGroupPolicy]
+                Resource: !GetAtt Operators.Arn
+  CutBedrockAtCap:
+    Type: AWS::Budgets::BudgetsAction
+    Properties:
+      BudgetName: !Ref MonthlyBudget
+      ActionType: APPLY_IAM_POLICY
+      ActionThreshold: {Type: PERCENTAGE, Value: 100}
+      ApprovalModel: AUTOMATIC
+      NotificationType: ACTUAL
+      ExecutionRoleArn: !GetAtt BudgetActionRole.Arn
+      Definition:
+        IamActionDefinition:
+          PolicyArn: !Ref DenyBedrock
+          Roles: [!Ref RunnerRole]
+          Groups: [!Ref Operators]
+      Subscribers: [{Type: EMAIL, Address: !Ref AlertEmail}]
+
+  # ---------- operators: Claude sessions drive the VM through SSM (no SSH, no open port) ----------
+  Operators:
+    Type: AWS::IAM::Group
+    Properties:
+      GroupName: !Sub bearclaw-lab-operators-${AWS::Region}
+      Policies:
+        - PolicyName: operate-lab-runner
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: RunCommandsOnRunnerOnly
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Runner}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::document/AWS-RunShellScript
+              - Sid: SessionToRunnerOnly
+                Effect: Allow
+                Action: ssm:StartSession
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Runner}
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::document/SSM-SessionManagerRunShell
+              - Sid: ReadCommandResults
+                Effect: Allow
+                Action: [ssm:GetCommandInvocation, ssm:ListCommandInvocations, ssm:ListCommands,
+                         ssm:DescribeInstanceInformation, ssm:TerminateSession, ssm:ResumeSession]
+                Resource: "*"
+              - Sid: StartStopRunner
+                Effect: Allow
+                Action: [ec2:StartInstances, ec2:StopInstances]
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Runner}
+              - Sid: SeeInstances
+                Effect: Allow
+                Action: [ec2:DescribeInstances, ec2:DescribeInstanceStatus]
+                Resource: "*"
+              - Sid: ReadResults
+                Effect: Allow
+                Action: [s3:ListBucket, s3:GetObject]
+                Resource: [!GetAtt ResultsBucket.Arn, !Sub "${ResultsBucket.Arn}/*"]
+              - Sid: SeeModelCatalog   # no InvokeModel: every paid call goes through the gate on the VM
+                Effect: Allow
+                Action: [bedrock:ListFoundationModels, bedrock:ListInferenceProfiles]
+                Resource: "*"
+              - Sid: SeeSpend
+                Effect: Allow
+                Action: [budgets:ViewBudget, budgets:DescribeBudgetActionsForBudget, ce:GetCostAndUsage,
+                         servicequotas:GetServiceQuota, servicequotas:ListServiceQuotas,
+                         servicequotas:ListRequestedServiceQuotaChangeHistory]
+                Resource: "*"
+  Operator:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub bearclaw-lab-operator-${AWS::Region}
+      Groups: [!Ref Operators]
+
+Outputs:
+  InstanceId:
+    Value: !Ref Runner
+  Bucket:
+    Value: !Ref ResultsBucket
+  OperatorUser:
+    Description: Create one access key for this user and store it as a Claude environment secret (never in git or chat).
+    Value: !Ref Operator
+  RunnerRole:
+    Value: !Ref RunnerRole
+  Budget:
+    Value: !Ref MonthlyBudget
+  ShellInBrowser:
+    Description: Session Manager shell on the VM (no SSH needed)
+    Value: !Sub https://${AWS::Region}.console.aws.amazon.com/systems-manager/session-manager/${Runner}?region=${AWS::Region}

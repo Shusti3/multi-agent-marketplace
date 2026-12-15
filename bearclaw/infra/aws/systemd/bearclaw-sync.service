@@ -1,0 +1,6 @@
+[Unit]
+Description=BearClaw results sync to S3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/bc-sync

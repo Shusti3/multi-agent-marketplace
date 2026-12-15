@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Pull new code and re-run the bootstrap (lab ref and infra ref from /etc/bearclaw.env).
+#   sudo bc-update                 # same refs, newest commits
+#   sudo bc-update <lab-ref>       # switch the lab to another branch / tag / commit and remember it
+set -euo pipefail
+. /etc/bearclaw.env
+if [ $# -ge 1 ]; then sed -i "s|^BC_LAB_REF=.*|BC_LAB_REF=$1|" /etc/bearclaw.env; fi
+for j in /data/jobs/*.json; do
+  [ -f "$j" ] && [ "$(jq -r .state "$j")" = running ] && runuser -u lab -- tmux has-session -t "$(jq -r .job "$j")" 2>/dev/null \
+    && { echo "job $(jq -r .job "$j") is running; update refused (it would change code under it)"; exit 1; }
+done
+git -C /opt/bearclaw/repo fetch -q origin
+git -C /opt/bearclaw/repo checkout -q --detach "origin/$BC_INFRA_REF"
+bash /opt/bearclaw/repo/bearclaw/infra/aws/bootstrap.sh

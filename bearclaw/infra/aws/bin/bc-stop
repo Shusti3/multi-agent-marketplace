@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Emergency stop. Every model call is refused at once (also calls already queued in the gate),
+# the arm is removed, and with --kill every running job is ended.
+#   sudo bc-stop            stop spending      sudo bc-stop --kill    and end all jobs
+#   sudo bc-stop off        allow calls again (you still need bc-arm)
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "run as root (sudo bc-stop)"; exit 2; }
+mkdir -p /run/bearclaw
+if [ "${1:-}" = off ]; then rm -f /run/bearclaw/STOP; logger -t bearclaw "stop lifted"; echo "stop lifted (gate still needs bc-arm)"; exit 0; fi
+date -u +%FT%TZ > /run/bearclaw/STOP
+rm -f /run/bearclaw/arm.json
+logger -t bearclaw "STOP pressed"
+echo "STOP: every model call is refused. Lift with: sudo bc-stop off"
+if [ "${1:-}" = --kill ]; then runuser -u lab -- tmux kill-server 2>/dev/null && echo "all jobs ended" || echo "no jobs"; fi
