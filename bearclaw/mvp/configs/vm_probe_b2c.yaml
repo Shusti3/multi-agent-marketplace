@@ -1,0 +1,85 @@
+# VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one; docs/RUN-PLAN.md:
+# the three pulses and which question each run answers).
+# Step 14. First-token probabilities against sampled frequencies. Question 0.4. RUNS, NOT MEANINGFUL
+# YET (token probabilities on Bedrock are not verified, see the note at the end of this file).
+#
+#   sudo bc-run --max-usd 2 vm-probe-b2c python -m bcmvp.lab run configs/vm_probe_b2c.yaml
+#
+# Size (python -m bcmvp.lab run configs/vm_probe_b2c.yaml --dry): 351 scenarios with twins, 702 decisions per model,
+# at most 2,106 calls per model; about 894 calls per model if real models ask and counter as often as the
+# scripted stand-in. Estimated cost about $0.46 for the 4 model entries (docs/VM-HANDOFF.md, section 6.5).
+# Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml): the Bedrock
+# list price of 2026-12-15 times 1.1, rounded up, so the lab's USD column slightly over-counts.
+# CREDIT ONLY (owner's rule, 2026-12-15): every model here is sold by AWS itself, so the AWS credit
+# pays for it. Claude, GPT-6 and Gemini are in no vm_ config and the gate refuses them.
+# No key is in this file: the variables are set by the runner (bc-env) to dummies and the gate signs
+# the calls.
+run: vm_probe_b2c
+profile: profiles/b2c_parcel_2026.yaml
+n_scenarios: 300
+seed: 7
+samples: 2                 # 2 calls per prompt: how often a model disagrees with itself (the A/A check)
+primary: {module: choice, term: free_returns}   # the one number this run is about, fixed up front
+reason_share: 0.15         # 15% of decisions also give a one-sentence reason (audited, never measured with)
+rich_share: 0.8
+challenge: {share: 0.18}   # 18% of scenarios get one "what if" twin in the same run
+probe_models: [qwen-probe, deepseek-probe]   # these answer with one character, read through first-token probabilities
+# RUNS, NOT MEANINGFUL YET: whether Bedrock's OpenAI-compatible route returns token probabilities
+# (`logprobs`) is not verified. Where it does not, a probe entry falls back to the single letter it
+# wrote, and the comparison of this question (probabilities vs sampled frequencies) is not answered.
+budget: {max_usd: 1.0, max_calls: 4914}   # the lab stops itself here (exit code 3); the gate's arm above is the outer wall
+models:
+  - name: qwen
+    maker: alibaba
+    provider: openai
+    model: qwen.qwen3-next-80b-a3b
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.16
+    price_out: 1.35
+    max_tokens: 800
+    concurrency: 8
+    rpm: 240
+    reasoning: "none"
+    extra: {new_tokens_param: true}
+  - name: deepseek
+    maker: deepseek
+    provider: openai
+    model: deepseek.v3.2
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.7
+    price_out: 2.1
+    max_tokens: 800
+    concurrency: 8
+    rpm: 240
+    reasoning: "none"
+    extra: {new_tokens_param: true}
+  - name: qwen-probe
+    maker: alibaba
+    provider: openai
+    model: qwen.qwen3-next-80b-a3b
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.16
+    price_out: 1.35
+    max_tokens: 8
+    concurrency: 8
+    rpm: 240
+    reasoning: "none (probe mode: the answer is one character)"
+    extra: {new_tokens_param: true, logprobs: true, top_logprobs: 8}
+  - name: deepseek-probe
+    maker: deepseek
+    provider: openai
+    model: deepseek.v3.2
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.7
+    price_out: 2.1
+    max_tokens: 8
+    concurrency: 8
+    rpm: 240
+    reasoning: "none (probe mode: the answer is one character)"
+    extra: {new_tokens_param: true, logprobs: true, top_logprobs: 8}

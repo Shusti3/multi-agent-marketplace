@@ -1,0 +1,79 @@
+# VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one; docs/RUN-PLAN.md:
+# the three pulses and which question each run answers).
+# Step 11. Dose response of social proof: 50, 1,900 and 50,000 units sold. Question 3.12.
+#
+#   sudo bc-run --max-usd 5 vm-dose-b2c-wide python -m bcmvp.lab run configs/vm_dose_b2c_wide.yaml
+#
+# Size (python -m bcmvp.lab run configs/vm_dose_b2c_wide.yaml --dry): 800 scenarios with twins, 1,600 decisions per model,
+# at most 4,800 calls per model; about 2,005 calls per model if real models ask and counter as often as the
+# scripted stand-in. Estimated cost about $1.99 for the 4 model entries (docs/VM-HANDOFF.md, section 6.5).
+# Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml): the Bedrock
+# list price of 2026-12-15 times 1.1, rounded up, so the lab's USD column slightly over-counts.
+# CREDIT ONLY (owner's rule, 2026-12-15): every model here is sold by AWS itself, so the AWS credit
+# pays for it. Claude, GPT-6 and Gemini are in no vm_ config and the gate refuses them.
+# No key is in this file: the variables are set by the runner (bc-env) to dummies and the gate signs
+# the calls.
+run: vm_dose_b2c_wide
+profile: profiles/b2c_parcel_2026_dose.yaml
+n_scenarios: 800
+seed: 7
+samples: 2
+primary: {module: choice, term: "purchase_count=1900"}   # question 3.12: the middle of the three purchase counts
+reason_share: 0.15
+rich_share: 0.8
+budget: {max_usd: 4.0, max_calls: 19200}   # the lab stops itself here (exit code 3); the gate's arm above is the outer wall
+models:
+  - name: qwen
+    maker: alibaba
+    provider: openai
+    model: qwen.qwen3-next-80b-a3b
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.16
+    price_out: 1.35
+    max_tokens: 800
+    concurrency: 8
+    rpm: 240
+    reasoning: "none"
+    extra: {new_tokens_param: true}
+  - name: deepseek
+    maker: deepseek
+    provider: openai
+    model: deepseek.v3.2
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.7
+    price_out: 2.1
+    max_tokens: 800
+    concurrency: 8
+    rpm: 240
+    reasoning: "none"
+    extra: {new_tokens_param: true}
+  - name: gpt-oss
+    maker: openai
+    provider: openai
+    model: "openai.gpt-oss-120b-1:0"
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.17
+    price_out: 0.7
+    max_tokens: 3000
+    concurrency: 8
+    rpm: 240
+    reasoning: "reasoning_effort low (the model writes its reasoning inside the reply, lab/reply.py cuts it off; its tokens count inside max_tokens)"
+    extra: {new_tokens_param: true, reasoning_effort: low}
+  - name: mistral
+    maker: mistral
+    provider: openai
+    model: mistral.mistral-large-3-675b-instruct
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.55
+    price_out: 1.65
+    max_tokens: 800
+    concurrency: 8
+    rpm: 240
+    reasoning: "none"
+    extra: {new_tokens_param: true}

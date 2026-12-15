@@ -1,92 +1,98 @@
 # VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
-# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one).
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one; docs/RUN-PLAN.md:
+# the three pulses and which question each run answers).
 # Step 1. Canary baseline: the frozen 50 scenarios of the 2026 consumer profile, 4 times per model.
 # Later canary runs of the same model are compared with this one, to see when a model changed.
 #
-#   sudo bc-run --max-usd 10 vm-canary python -m bcmvp.lab canary run configs/vm_canary.yaml
+#   sudo bc-run --max-usd 6 vm-canary python -m bcmvp.lab canary run configs/vm_canary.yaml
 #
-# Size: 200 decisions per model, at most 600 calls per model. A canary run never reads the cache and has
-# NO lab budget block (the `canary` command has none): the gate's arm is the only money stop.
+# Size: 200 decisions per model, at most 600 calls per model; estimated cost about $0.62. A canary run never
+# reads the cache and has NO lab budget block (the `canary` command has none): the gate's arm is the only money stop.
 # Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
-# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml); the prices
-# are that file's UPPER BOUNDS, so the lab's USD column over-counts until real prices are filled in
-# there and here. No key is in this file: the variables are set by the runner (bc-env) to dummies and
-# the gate signs the calls.
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml): the Bedrock
+# list price of 2026-12-15 times 1.1, rounded up, so the lab's USD column slightly over-counts.
+# CREDIT ONLY (owner's rule, 2026-12-15): every model here is sold by AWS itself, so the AWS credit
+# pays for it. Claude, GPT-6 and Gemini are in no vm_ config and the gate refuses them.
+# No key is in this file: the variables are set by the runner (bc-env) to dummies and the gate signs
+# the calls.
 profile: profiles/b2c_parcel_2026.yaml
 samples: 4
 models:
-  - name: claude-sonnet
-    maker: anthropic
-    provider: anthropic
-    model: us.anthropic.claude-sonnet-5-5
-    base_url_env: BEDROCK_ANTHROPIC_BASE_URL
-    api_key_env: BEDROCK_PROXY_KEY
-    price_in: 3.0
-    price_out: 15.0
-    max_tokens: 1200
-    concurrency: 4
-    rpm: 20
-    reasoning: "adaptive thinking, effort low (thinking cannot be turned off; its tokens count inside max_tokens)"
-    extra: {output_config: {effort: low}}
-  - name: claude-haiku
-    maker: anthropic
-    provider: anthropic
-    model: us.anthropic.claude-haiku-5-5
-    base_url_env: BEDROCK_ANTHROPIC_BASE_URL
-    api_key_env: BEDROCK_PROXY_KEY
-    price_in: 0.75
-    price_out: 3.75
-    max_tokens: 1200
-    concurrency: 4
-    rpm: 20
-    reasoning: "adaptive thinking, effort low (its tokens count inside max_tokens)"
-    extra: {output_config: {effort: low}}
-  - name: gpt-sol
-    maker: openai
-    provider: openai
-    model: us.openai.gpt-6-sol
-    base_url_env: BEDROCK_OPENAI_BASE_URL
-    api_key_env: BEDROCK_PROXY_KEY
-    price_in: 5.0
-    price_out: 30.0
-    max_tokens: 3000
-    concurrency: 4
-    rpm: 20
-    reasoning: "reasoning_effort low (reasoning tokens count inside max_tokens)"
-    extra: {new_tokens_param: true, reasoning_effort: low}
   - name: qwen
     maker: alibaba
     provider: openai
     model: qwen.qwen3-next-80b-a3b
     base_url_env: BEDROCK_OPENAI_BASE_URL
     api_key_env: BEDROCK_PROXY_KEY
-    price_in: 1.0
-    price_out: 4.0
+    price_in: 0.16
+    price_out: 1.35
     max_tokens: 800
-    concurrency: 4
-    rpm: 20
+    concurrency: 8
+    rpm: 240
     reasoning: "none"
+    extra: {new_tokens_param: true}
   - name: deepseek
     maker: deepseek
     provider: openai
     model: deepseek.v3.2
     base_url_env: BEDROCK_OPENAI_BASE_URL
     api_key_env: BEDROCK_PROXY_KEY
-    price_in: 1.0
-    price_out: 4.0
+    price_in: 0.7
+    price_out: 2.1
     max_tokens: 800
-    concurrency: 4
-    rpm: 20
+    concurrency: 8
+    rpm: 240
     reasoning: "none"
-  - name: gemini-flash
-    maker: google
+    extra: {new_tokens_param: true}
+  - name: gpt-oss
+    maker: openai
     provider: openai
-    model: gemini-3.5-flash
-    base_url_env: GEMINI_OPENAI_BASE_URL
-    api_key_env: GEMINI_API_KEY
-    price_in: 1.0
-    price_out: 6.0
+    model: "openai.gpt-oss-120b-1:0"
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.17
+    price_out: 0.7
+    max_tokens: 3000
+    concurrency: 8
+    rpm: 240
+    reasoning: "reasoning_effort low (the model writes its reasoning inside the reply, lab/reply.py cuts it off; its tokens count inside max_tokens)"
+    extra: {new_tokens_param: true, reasoning_effort: low}
+  - name: mistral
+    maker: mistral
+    provider: openai
+    model: mistral.mistral-large-3-675b-instruct
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.55
+    price_out: 1.65
+    max_tokens: 800
+    concurrency: 8
+    rpm: 240
+    reasoning: "none"
+    extra: {new_tokens_param: true}
+  - name: kimi
+    maker: moonshot
+    provider: openai
+    model: moonshotai.kimi-k2.5
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.66
+    price_out: 3.3
     max_tokens: 1200
-    concurrency: 4
-    rpm: 20
-    reasoning: "provider default"
+    concurrency: 8
+    rpm: 240
+    reasoning: "provider default (no reasoning setting is sent)"
+    extra: {new_tokens_param: true}
+  - name: glm
+    maker: zai
+    provider: openai
+    model: zai.glm-5
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 1.1
+    price_out: 3.55
+    max_tokens: 1200
+    concurrency: 8
+    rpm: 240
+    reasoning: "provider default (no reasoning setting is sent)"
+    extra: {new_tokens_param: true}

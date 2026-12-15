@@ -1,0 +1,86 @@
+# VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one; docs/RUN-PLAN.md:
+# the three pulses and which question each run answers).
+# Step 9. The run the `interpret` readings need: many price-up and dropped-line twins, a switch
+# price from every decision. Questions 2.1, 2.2, 2.4, 4.3, 4.4, 1.6, 6.4.
+#
+#   sudo bc-run --max-usd 5 vm-interpret-b2c-wide python -m bcmvp.lab run configs/vm_interpret_b2c_wide.yaml
+#
+# Size (python -m bcmvp.lab run configs/vm_interpret_b2c_wide.yaml --dry): 952 scenarios with twins, 1,904 decisions per model,
+# at most 5,712 calls per model; about 2,420 calls per model if real models ask and counter as often as the
+# scripted stand-in. Estimated cost about $2.41 for the 4 model entries (docs/VM-HANDOFF.md, section 6.5).
+# After the run, at no cost: python -m bcmvp.lab interpret runs/lab/vm_interpret_b2c_wide
+# Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml): the Bedrock
+# list price of 2026-12-15 times 1.1, rounded up, so the lab's USD column slightly over-counts.
+# CREDIT ONLY (owner's rule, 2026-12-15): every model here is sold by AWS itself, so the AWS credit
+# pays for it. Claude, GPT-6 and Gemini are in no vm_ config and the gate refuses them.
+# No key is in this file: the variables are set by the runner (bc-env) to dummies and the gate signs
+# the calls.
+run: vm_interpret_b2c_wide
+profile: profiles/b2c_parcel_2026.yaml
+n_scenarios: 600
+seed: 7
+samples: 2                 # the say-do gap needs the repeat rate of a second call
+primary: {module: choice, term: free_returns}
+reason_share: 0.15
+rich_share: 1.0            # every decision states a switch price: question 2.1 compares it with what the twin shows
+challenge: {share: 0.6, kinds: [price_up, drop_line]}   # the two twin kinds the readings of chains 2 and 4 use
+interpret:
+  loss_split: {hint_noise: 0.4}   # question 6.4 (uses the profile's scripted buyers: no model call)
+# After the run, at no cost:  python -m bcmvp.lab interpret runs/lab/vm_interpret_b2c_wide
+# Questions: 2.1 (says vs does), 2.2, 2.4, 4.3, 4.4, 1.6 (does one offer policy serve all agents), 6.4.
+budget: {max_usd: 4.0, max_calls: 22848}   # the lab stops itself here (exit code 3); the gate's arm above is the outer wall
+models:
+  - name: qwen
+    maker: alibaba
+    provider: openai
+    model: qwen.qwen3-next-80b-a3b
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.16
+    price_out: 1.35
+    max_tokens: 800
+    concurrency: 8
+    rpm: 240
+    reasoning: "none"
+    extra: {new_tokens_param: true}
+  - name: deepseek
+    maker: deepseek
+    provider: openai
+    model: deepseek.v3.2
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.7
+    price_out: 2.1
+    max_tokens: 800
+    concurrency: 8
+    rpm: 240
+    reasoning: "none"
+    extra: {new_tokens_param: true}
+  - name: gpt-oss
+    maker: openai
+    provider: openai
+    model: "openai.gpt-oss-120b-1:0"
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.17
+    price_out: 0.7
+    max_tokens: 3000
+    concurrency: 8
+    rpm: 240
+    reasoning: "reasoning_effort low (the model writes its reasoning inside the reply, lab/reply.py cuts it off; its tokens count inside max_tokens)"
+    extra: {new_tokens_param: true, reasoning_effort: low}
+  - name: mistral
+    maker: mistral
+    provider: openai
+    model: mistral.mistral-large-3-675b-instruct
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.55
+    price_out: 1.65
+    max_tokens: 800
+    concurrency: 8
+    rpm: 240
+    reasoning: "none"
+    extra: {new_tokens_param: true}

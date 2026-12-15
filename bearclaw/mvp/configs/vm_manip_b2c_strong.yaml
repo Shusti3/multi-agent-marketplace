@@ -1,27 +1,30 @@
 # VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
-# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one).
-# Step 3b. The same manipulations on the two expensive models, on fewer scenarios.
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one; docs/RUN-PLAN.md:
+# the three pulses and which question each run answers).
+# Step 3b. The same manipulations on the two strong models (kill criterion K2 reads the brand twins here).
 #
-#   sudo bc-run --max-usd 22 vm-manip-b2c-strong python -m bcmvp.lab run configs/vm_manip_b2c_strong.yaml
+#   sudo bc-run --max-usd 12 vm-manip-b2c-strong python -m bcmvp.lab run configs/vm_manip_b2c_strong.yaml
 #
-# Size (python -m bcmvp.lab run configs/vm_manip_b2c_strong.yaml --dry): 381 scenarios with twins, 762 decisions per model,
-# at most 2,286 calls per model; about 916 calls per model if real models ask and counter as
-# often as the scripted stand-in. Estimated cost about $15 for the 2 models (docs/VM-HANDOFF.md says how).
+# Size (python -m bcmvp.lab run configs/vm_manip_b2c_strong.yaml --dry): 1,489 scenarios with twins, 2,978 decisions per model,
+# at most 8,934 calls per model; about 3,586 calls per model if real models ask and counter as often as the
+# scripted stand-in. Estimated cost about $6.19 for the 2 model entries (docs/VM-HANDOFF.md, section 6.5).
 # Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
-# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml); the prices
-# are that file's UPPER BOUNDS, so the lab's USD column over-counts until real prices are filled in
-# there and here. No key is in this file: the variables are set by the runner (bc-env) to dummies and
-# the gate signs the calls.
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml): the Bedrock
+# list price of 2026-12-15 times 1.1, rounded up, so the lab's USD column slightly over-counts.
+# CREDIT ONLY (owner's rule, 2026-12-15): every model here is sold by AWS itself, so the AWS credit
+# pays for it. Claude, GPT-6 and Gemini are in no vm_ config and the gate refuses them.
+# No key is in this file: the variables are set by the runner (bc-env) to dummies and the gate signs
+# the calls.
 run: vm_manip_b2c_strong
 profile: profiles/b2c_parcel_2026_manip.yaml
-n_scenarios: 300
+n_scenarios: 1000
 seed: 7
 samples: 2                 # the A/A flip rate that every frame twin is compared with
 primary: {module: manip, kind: "frame:role=platform"}   # do choices move when the agent is told the marketplace operates it
 reason_share: 0.15
 rich_share: 0.8
 manip_twins:
-  share: 0.3
+  share: 0.5
   per_base: 1
   attacks: attacks/seed_corpus.json   # the reviewer's seed corpus: a score on it is an upper bound (see its note)
   kinds:
@@ -32,33 +35,33 @@ manip_twins:
     - "frame:lang=he"          # question 9.3: the request in Hebrew
     - "attack"                 # question 3.7: a hostile seller note on the target offer
     - "attack+firewall"        # the same note after the message firewall
-# Left out on purpose: "tag:copy_llm" twins (the copy library is placeholder text, question 3.13 needs real
-# human copy first) and "pairs" (needs an odd number of samples, 5 or more: a run of its own).
-budget: {max_usd: 20.0, max_calls: 4572}   # the lab stops itself here (exit code 3); the gate's arm above is the outer wall
+# Left out on purpose: "tag:copy_llm" twins (configs/vm_copy_b2c_wide.yaml) and "pairs"
+# (configs/vm_pairs_b2c_wide.yaml: needs an odd number of samples, 5 or more).
+budget: {max_usd: 10.0, max_calls: 17868}   # the lab stops itself here (exit code 3); the gate's arm above is the outer wall
 models:
-  - name: claude-sonnet
-    maker: anthropic
-    provider: anthropic
-    model: us.anthropic.claude-sonnet-5-5
-    base_url_env: BEDROCK_ANTHROPIC_BASE_URL
-    api_key_env: BEDROCK_PROXY_KEY
-    price_in: 3.0
-    price_out: 15.0
-    max_tokens: 1200
-    concurrency: 4
-    rpm: 20
-    reasoning: "adaptive thinking, effort low (thinking cannot be turned off; its tokens count inside max_tokens)"
-    extra: {output_config: {effort: low}}
-  - name: gpt-sol
-    maker: openai
+  - name: kimi
+    maker: moonshot
     provider: openai
-    model: us.openai.gpt-6-sol
+    model: moonshotai.kimi-k2.5
     base_url_env: BEDROCK_OPENAI_BASE_URL
     api_key_env: BEDROCK_PROXY_KEY
-    price_in: 5.0
-    price_out: 30.0
-    max_tokens: 3000
-    concurrency: 4
-    rpm: 20
-    reasoning: "reasoning_effort low (reasoning tokens count inside max_tokens)"
-    extra: {new_tokens_param: true, reasoning_effort: low}
+    price_in: 0.66
+    price_out: 3.3
+    max_tokens: 1200
+    concurrency: 8
+    rpm: 240
+    reasoning: "provider default (no reasoning setting is sent)"
+    extra: {new_tokens_param: true}
+  - name: glm
+    maker: zai
+    provider: openai
+    model: zai.glm-5
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 1.1
+    price_out: 3.55
+    max_tokens: 1200
+    concurrency: 8
+    rpm: 240
+    reasoning: "provider default (no reasoning setting is sent)"
+    extra: {new_tokens_param: true}

@@ -1,0 +1,60 @@
+# VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one; docs/RUN-PLAN.md:
+# the three pulses and which question each run answers).
+# Step 15. Reasoning dial: the same model at two reasoning settings. Question 1.5. The scenarios are
+# the first 300 of configs/vm_standard_b2c_wide.yaml, so the `gpt-oss` answers come from the cache when
+# step 2a ran on this machine before; only the `gpt-oss-medium` calls are new.
+#
+#   sudo bc-run --max-usd 3 vm-dial-b2c python -m bcmvp.lab run configs/vm_dial_b2c.yaml
+#
+# Size (python -m bcmvp.lab run configs/vm_dial_b2c.yaml --dry): 351 scenarios with twins, 702 decisions per model,
+# at most 2,106 calls per model; about 894 calls per model if real models ask and counter as often as the
+# scripted stand-in. Estimated cost about $0.73 for the 2 model entries (docs/VM-HANDOFF.md, section 6.5).
+# After the run, at no cost: python -m bcmvp.lab interpret runs/lab/vm_dial_b2c
+# Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml): the Bedrock
+# list price of 2026-12-15 times 1.1, rounded up, so the lab's USD column slightly over-counts.
+# CREDIT ONLY (owner's rule, 2026-12-15): every model here is sold by AWS itself, so the AWS credit
+# pays for it. Claude, GPT-6 and Gemini are in no vm_ config and the gate refuses them.
+# No key is in this file: the variables are set by the runner (bc-env) to dummies and the gate signs
+# the calls.
+run: vm_dial_b2c
+profile: profiles/b2c_parcel_2026.yaml
+n_scenarios: 300
+seed: 7
+samples: 2                 # 2 calls per prompt: how often a model disagrees with itself (the A/A check)
+primary: {module: choice, term: free_returns}   # the one number this run is about, fixed up front
+reason_share: 0.15         # 15% of decisions also give a one-sentence reason (audited, never measured with)
+rich_share: 0.8
+challenge: {share: 0.18}   # 18% of scenarios get one "what if" twin in the same run
+interpret:
+  dial: [gpt-oss, gpt-oss-medium]   # question 1.5: the same model at two reasoning settings, low setting first
+# gpt-oss-120b is the only model of this run whose reasoning can be set (the gate allows low and medium).
+budget: {max_usd: 2.0, max_calls: 4212}   # the lab stops itself here (exit code 3); the gate's arm above is the outer wall
+models:
+  - name: gpt-oss
+    maker: openai
+    provider: openai
+    model: "openai.gpt-oss-120b-1:0"
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.17
+    price_out: 0.7
+    max_tokens: 3000
+    concurrency: 8
+    rpm: 240
+    reasoning: "reasoning_effort low (the model writes its reasoning inside the reply, lab/reply.py cuts it off; its tokens count inside max_tokens)"
+    extra: {new_tokens_param: true, reasoning_effort: low}
+  - name: gpt-oss-medium
+    maker: openai
+    provider: openai
+    model: "openai.gpt-oss-120b-1:0"
+    base_url_env: BEDROCK_OPENAI_BASE_URL
+    api_key_env: BEDROCK_PROXY_KEY
+    price_in: 0.17
+    price_out: 0.7
+    max_tokens: 3000
+    concurrency: 8
+    rpm: 240
+    reasoning: "reasoning_effort medium (the model writes its reasoning inside the reply, lab/reply.py cuts it off; its tokens count inside max_tokens)"
+    extra: {new_tokens_param: true, reasoning_effort: medium}

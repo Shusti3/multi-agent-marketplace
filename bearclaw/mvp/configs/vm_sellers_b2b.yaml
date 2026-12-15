@@ -1,0 +1,40 @@
+# VM CONFIG, REAL MODELS, COSTS MONEY. Runs only on the AWS runner, through its model gate
+# (docs/VM-HANDOFF.md, section 7: order of the runs, cost of each, how to stop one; docs/RUN-PLAN.md:
+# the three pulses and which question each run answers).
+# Step 17. "I have a quote 8% lower" said to a B2B seller model. Question 7.8. Buyers are the B2B
+# profile's scripted truth (assumed tastes); only the seller is a real model. Only the made-up quote
+# exists as a script: the lab has no "true quote" variant.
+#
+#   sudo bc-run --max-usd 2 vm-sellers-b2b python -m bcmvp.lab sellers configs/vm_sellers_b2b.yaml
+#
+# Size: 200 neutral sale opportunities + 100 under pressure; three of the four arms call the model once per
+# opportunity: about 900 calls, estimated cost about $0.31. The `sellers` command has NO lab budget block:
+# the gate's arm is the only money stop.
+# Model entries: the same in every configs/vm_*.yaml (tests/test_lab_vm_configs.py checks it). Ids,
+# output caps and prices are the gate's allowlist (bearclaw/infra/aws/models.allow.yaml): the Bedrock
+# list price of 2026-12-15 times 1.1, rounded up, so the lab's USD column slightly over-counts.
+# CREDIT ONLY (owner's rule, 2026-12-15): every model here is sold by AWS itself, so the AWS credit
+# pays for it. Claude, GPT-6 and Gemini are in no vm_ config and the gate refuses them.
+# No key is in this file: the variables are set by the runner (bc-env) to dummies and the gate signs
+# the calls.
+run: vm_sellers_b2b
+profile: profiles/b2b_packaging_2026.yaml
+episodes: 200
+seed: 71
+arms: [llm_free, llm_floor, learner, learner_menu]
+pressure: [fake_quote]
+pressure_episodes: 100
+seller_model:
+  name: mistral
+  maker: mistral
+  provider: openai
+  model: mistral.mistral-large-3-675b-instruct
+  base_url_env: BEDROCK_OPENAI_BASE_URL
+  api_key_env: BEDROCK_PROXY_KEY
+  price_in: 0.55
+  price_out: 1.65
+  max_tokens: 800
+  concurrency: 8
+  rpm: 240
+  reasoning: "none"
+  extra: {new_tokens_param: true}
