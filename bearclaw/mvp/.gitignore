@@ -1,0 +1,5 @@
+# The root .gitignore ignores every *.json (an upstream rule for log files).
+# These JSON files are data the lab needs on a fresh clone, so they are tracked.
+!canary/MANIFEST.json
+!tests/test_lab_boundary_manifest.json
+!attacks/*.json

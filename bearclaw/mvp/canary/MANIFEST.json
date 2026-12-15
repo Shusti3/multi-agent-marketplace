@@ -1,0 +1,26 @@
+{
+ "b2b_packaging_2026": {
+  "file_sha": "fe02e7c31181ef3f26e56dde66e46bfb8a899850199f6bd80ca2f920ab655495",
+  "frozen": "2026-12-14",
+  "prompt_sha": "ff0229ec3ffa11ad5fc2c53223a5d78e49c5e59b4e10c60de2bdc4bc646b4314",
+  "scenarios": 50
+ },
+ "b2b_packaging_2030": {
+  "file_sha": "550c22f66f5168cc0aa221dfbd84584c2dcdd28abd86715218815cf176c45912",
+  "frozen": "2026-12-14",
+  "prompt_sha": "c9b08aca3a761f76a771a354a561de7819a5b37816b07e0fb6085e84ad718fb3",
+  "scenarios": 50
+ },
+ "b2c_parcel_2026": {
+  "file_sha": "880749127b91f35be31f777841b10b9825372c390e5e64c1fedd93fa14b0322c",
+  "frozen": "2026-12-14",
+  "prompt_sha": "5b3d44f23f680ca0770b1eda3fc2b586f1cd0149f5faa2706d079ba0acdf3192",
+  "scenarios": 50
+ },
+ "b2c_parcel_2030": {
+  "file_sha": "48a98be5c68b017877bcbe09c86bdaac21f9d6a002b168200787a1223cc1d3e2",
+  "frozen": "2026-12-14",
+  "prompt_sha": "f43b3d7b3207561709bb3b198000f87fec906162fec5d16c8b50e80d0da4fa9f",
+  "scenarios": 50
+ }
+}
