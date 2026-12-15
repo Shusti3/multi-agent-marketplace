@@ -20,7 +20,7 @@ MVP=/opt/bearclaw/lab/bearclaw/mvp
 L=/data/logs/pipeline.log
 S=/data/status/pipeline.json
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$L"; }
-state() { jq -n --arg step "$1" --arg note "${2:-}" --arg at "$(date -u +%FT%TZ)" '{step:$step, note:$note, at:$at}' > "$S"; log "STEP $1 $2"; }
+state() { jq -n --arg step "$1" --arg note "${2:-}" --arg at "$(date -u +%FT%TZ)" '{step:$step, note:$note, at:$at}' > "$S"; log "STEP $1 ${2:-}"; }
 running() { runuser -u lab -- tmux has-session -t "$1" 2>/dev/null; }
 wait_job() { while running "$1"; do sleep 30; done; sleep 20; log "job $1: $(jq -c '{state,exit}' /data/jobs/$1.json 2>/dev/null)"; }
 spent_ledger() { curl -fsS http://127.0.0.1:8787/spend | jq -r .total_usd; }
