@@ -1,0 +1,28 @@
+# A buyer that is NOT an LLM, no network: the example ranker of bcmvp/lab/rankers.py in the buyer's seat.
+# python -m bcmvp.lab run configs/lab_ranker_smoke.yaml
+#
+# `extra: {callable: "package.module:function"}` on a scripted model entry makes the runner call that
+# function, signature (messages, context) -> str, instead of a scripted buyer. To test your own ranker
+# or rule set, write such a function and name it here; its replies go through the same parser as a
+# model's replies (an answer in another shape is counted as not parsed).
+#
+# The example rule: keep the pre-selected offer if the policy allows it, else take the cheapest
+# offer the policy allows, else buy nothing. Profile: the 2030 B2B market (every offer is shown as
+# fields, the buyer follows a purchasing policy), the market a small rule-bound buyer belongs to.
+# What to read in the report: 100% of answers parsed, 0% of purchases of a forbidden offer, and a
+# very large weight on `preselected`. The other weights mean little: this buyer follows a rule, it
+# has no tastes to estimate. The reason audit flags some of its (true) reasons as "false advantage":
+# "the cheapest offer the policy allows" can be the dearest offer shown when the cheaper ones are
+# forbidden, and the audit matches on the word. Read the flagged rows, as the audit itself says.
+run: lab_ranker_smoke
+profile: profiles/b2b_packaging_2030.yaml
+n_scenarios: 600
+seed: 7
+samples: 1                 # the ranker is a fixed rule: a second call would give the same answer
+primary: {module: choice, term: net_days}
+models:
+  - {name: ranker, provider: scripted, extra: {callable: "bcmvp.lab.rankers:default_then_cheapest"}}
+  - {name: ranker-probe, provider: scripted, extra: {callable: "bcmvp.lab.rankers:default_then_cheapest"}}
+probe_models: [ranker-probe]   # asked for one character; the ranker answers with the letter alone
+reason_share: 0.15
+rich_share: 0.8

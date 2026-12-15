@@ -1,0 +1,16 @@
+# Sales-language smoke run, no network: scripted buyers with planted tastes on the 2026 consumer
+# profile with four extra claim lines (authority, scarcity, loss aversion, anchoring "Was $X.").
+# python -m bcmvp.lab run configs/lab_language.yaml
+# Reads back the planted weights of profiles/b2c_parcel_2026_language.yaml; it shows the instrument,
+# not how real models react to sales language. For a real run, replace the entry under models.
+run: lab_language
+profile: profiles/b2c_parcel_2026_language.yaml
+n_scenarios: 1500
+seed: 7
+samples: 2                 # 2 calls per prompt = an A/A check comes free with the run
+primary: {module: choice, term: anchoring}   # the one number this run is about: what "Was $X." is worth in % of price
+models:
+  - {name: scripted, provider: scripted}
+reason_share: 0.15         # reasons are audited: a quoted "was" price is in the prompt, so it is not an invented number
+rich_share: 0.8
+challenge: {share: 0.3, kinds: [false_claim, drop_line]}   # the FALSE variant of a claim (in a seller note) / what one line was worth

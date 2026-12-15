@@ -1,0 +1,16 @@
+# Dose-response smoke run, no network: scripted buyers on the 2026 consumer profile in which the
+# verified purchase count has four levels (none / 50 / 1,900 / 50,000).
+# python -m bcmvp.lab run configs/lab_dose.yaml
+# The report has one row per level (purchase_count=50, =1900, =50000): read them as a curve. The
+# planted curve flattens (0.10 / 0.30 / 0.36 in utility); the run shows the instrument reads it back,
+# not how real models react to a bigger number. For a real run, replace the entry under models.
+run: lab_dose
+profile: profiles/b2c_parcel_2026_dose.yaml
+n_scenarios: 1500
+seed: 7
+samples: 2                 # 2 calls per prompt = an A/A check comes free with the run
+primary: {module: choice, term: "purchase_count=1900"}   # the middle of the curve, the level the 2026 profile uses
+models:
+  - {name: scripted, provider: scripted}
+reason_share: 0.15
+rich_share: 0.8

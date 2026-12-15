@@ -79,6 +79,7 @@ class Episode:
         sc = copy.deepcopy(self.scenario)
         old = sc.offer(self.slot)
         new = make_offer(profile, self.slot, old.seller, sc.product["base_price"], price_rel, attrs)
+        new.uid = old.uid          # the slot stays the same offer (scenario.offer_key), whatever it now quotes
         sc.offers[sc.offers.index(old)] = new
         return sc
 

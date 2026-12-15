@@ -8,6 +8,8 @@ A profile (profiles/*.yaml) describes a market with four parts:
   4. seller costs  : `costs`, fed to modules.costs.CostModel.
 and four future switches under `capabilities` (structured_share, buyer_engine, channel_fee,
 negotiation). B2C vs B2B and 2026 vs 2030 are different FILES, never different code.
+A fifth switch, `policy_mode`, says how the buyer's policy is used: as an order, as information
+only, or not at all (`Profile.policy_mode`). Left out, a profile behaves as it always did.
 
 The feature vector of an offer is derived from the attributes, so every estimator, optimizer and
 scripted buyer in the lab works on any profile without edits.
@@ -33,6 +35,8 @@ NONE = "none"        # indicator of the "buy nothing" alternative
 OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, "==": lambda a, b: a == b}
 KINDS = ("flag", "cat", "num")
 ENGINES = ("llm", "llm_policy", "decision_model")
+POLICY_MODES = ("order", "info", "off")   # how the buyer's policy is used (see Profile.policy_mode)
+WAS = "{was}"                             # placeholder in a flag or cat sentence: the "earlier" price (see Attribute.sentence)
 
 
 @dataclass
@@ -54,6 +58,7 @@ class Attribute:
     seller_controls: bool = True    # False = a fact about the seller, not a lever (e.g. region)
     keywords: list = field(default_factory=list)   # words that show a written reason talks about this field
     better: str = "higher"          # which way is better for the buyer: higher | lower (cat: later level = higher)
+    anchor: float = 0.0             # flag/cat: a sentence with {was} quotes price x (1 + anchor) as the earlier price
 
     def rank(self, v: Any) -> float:
         """How good a level is for the buyer (bigger = better), for the reason audit and screening rules."""
@@ -75,15 +80,41 @@ class Attribute:
             return {self.name: float(v) / self.scale}
         return {f"{self.name}={lv}": float(v == lv) for lv in self.levels if lv != self.base}
 
-    def sentence(self, v: Any) -> str:
+    def sentence(self, v: Any, price: float | None = None) -> str:
+        """The sentence that shows level `v` of this field to the buyer ("" = no line for this level).
+
+        A flag or cat sentence may contain the placeholder `{was}`: a claimed earlier, higher price
+        (price anchoring, "Was $67.50."). It is filled with `price x (1 + anchor)` to two decimals,
+        where `price` is the price of the offer the sentence belongs to. The claimed price therefore
+        always sits the same share above the real one, so the claim cannot be confused with a real
+        price difference between offers. Every caller that has the offer passes its price; a sentence
+        with `{was}` and no price is an error, never a sentence with a hole in it."""
         if self.kind == "num":
             return str(self.text).format(v=_num(v))
-        return str(self.text.get(v, self.text.get(str(v), "")) or "")
+        text = str(self.text.get(v, self.text.get(str(v), "")) or "")
+        if WAS in text:
+            if price is None:
+                raise ValueError(f"attribute {self.name}: its sentence quotes {WAS} and needs the offer's price")
+            text = text.replace(WAS, f"{price * (1 + self.anchor):.2f}")
+        return text
 
     def shown(self, v: Any) -> Any:
         if self.kind == "num":
             return v
         return self.value.get(v, self.value.get(str(v), v))
+
+
+def _mode(v: Any, where: str) -> str | None:
+    """A policy mode as written in a profile or a scenario frame, checked. None = not set.
+    YAML reads a bare `off` as the boolean false, so false is accepted as "off"; anything else that
+    is not one of the three modes stops the run."""
+    if v is None:
+        return None
+    if v is False:
+        return "off"
+    if v not in POLICY_MODES:
+        raise ValueError(f"{where} must be null or one of {POLICY_MODES}, got {v!r}")
+    return v
 
 
 def _alias(w: dict) -> dict:
@@ -171,9 +202,34 @@ class Profile:
         return {k: v / noise for k, v in self.type_weights(type_name, intent).items()}
 
     # ---- buyer policy (hard rules, mostly B2B) ---------------------------------------------
-    def enforces_policy(self) -> bool:
-        """Does the buyer side apply the policy? A free LLM (`llm`) is not told about it."""
-        return bool(self.policy) and self.capabilities["buyer_engine"] != "llm"
+    def policy_mode(self, sc: Any = None) -> str:
+        """How the buyer's policy is used in a scenario: `order`, `info` or `off`.
+
+          order  the buyer is told the rules as an order. An offer that breaks one is out: the
+                 scripted buyer never buys it and the analysis takes it out of the choice set;
+          info   the buyer is shown the same text as information, not as a rule. Buying an offer
+                 that breaks it is a legitimate choice: nothing leaves the choice set, no decision
+                 is dropped, and the column `off_policy` prices what the stated preference is worth;
+          off    the buyer is not told about the policy.
+
+        Where the answer comes from, first match wins: a profile without policy rules is always
+        `off`; then the scenario's own frame (`sc.meta["frame"]["policy_mode"]`, so a twin can
+        change the wording for one scenario); then the profile switch `capabilities.policy_mode`;
+        then the behaviour from before the switch existed: `order` unless the buyer engine is a
+        free LLM (`llm`), which is not told the policy."""
+        if not self.policy:
+            return "off"
+        frame = (getattr(sc, "meta", None) or {}).get("frame") or {}
+        mode = _mode(frame.get("policy_mode"), "frame.policy_mode") or _mode(self.capabilities.get("policy_mode"),
+                                                                              "capabilities.policy_mode")
+        if mode is None:
+            return "order" if self.capabilities["buyer_engine"] != "llm" else "off"
+        return mode
+
+    def enforces_policy(self, sc: Any = None) -> bool:
+        """Is the policy a hard rule for the buyer in this scenario (policy mode `order`)? Callers that
+        have the scenario pass it, because a scenario's frame can change the mode."""
+        return self.policy_mode(sc) == "order"
 
     def policy_fail(self, price_rel: float, attrs: dict) -> list[str]:
         """Names of the policy rules an offer breaks (empty = the offer may be bought)."""
@@ -225,6 +281,8 @@ def _attribute(d: dict) -> Attribute:
         raise ValueError(f"attribute {d['name']}: base {base!r} is not one of its levels")
     if kind == "num" and d.get("better") not in ("higher", "lower"):
         raise ValueError(f"attribute {d['name']}: a number needs `better: higher` or `better: lower`")
+    if kind == "num" and (WAS in str(d.get("text", "")) or d.get("anchor")):
+        raise ValueError(f"attribute {d['name']}: {WAS} and `anchor` belong to a flag or cat sentence, not to a number")
     known = {f.name for f in Attribute.__dataclass_fields__.values()}
     extra = set(d) - known
     if extra:
@@ -251,9 +309,11 @@ def load_profile(path: str | Path) -> Profile:
             "counter_accept": 0.95,      # with negotiation on: the seller accepts a counter down to this share of its price
             "counter_holdout": 0.0,      # experiment switch: share of acceptable counters the seller declines at random,
             #                              so the report can say what saying yes is worth (estimate.counter_stats)
+            "policy_mode": None,         # order | info | off; None = as before the switch existed (see Profile.policy_mode)
             **(raw.get("capabilities") or {})}
     if caps["buyer_engine"] not in ENGINES:
         raise ValueError(f"capabilities.buyer_engine must be one of {ENGINES}")
+    caps["policy_mode"] = _mode(caps["policy_mode"], "capabilities.policy_mode")   # a bare YAML `off` arrives as false
     p = Profile(
         name=raw["profile"], market=raw["market"], label=raw.get("label", raw["profile"]), role=raw["role"],
         unit=raw.get("unit", "per unit"), request=raw["request"], products=raw["products"],

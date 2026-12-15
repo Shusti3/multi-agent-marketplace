@@ -1,0 +1,64 @@
+# TEMPLATE for question 8.3: a REAL small model in the buyer's seat, where the 2030 B2B profile
+# assumes a "small decision model". Not a smoke run: it calls a model and needs a reachable endpoint.
+#
+#   python -m bcmvp.lab run configs/lab_small_model.yaml
+#
+# What to edit before the first run (three things, all marked EDIT below):
+#   1. `model:` in BOTH entries: the model id as your endpoint knows it (for example a small open
+#      model served by Ollama or vLLM, or a provider's smallest hosted model).
+#   2. The two environment variables, in your shell, never in this file:
+#        export OLLAMA_OPENAI_URL=<base URL of an OpenAI-compatible endpoint, ending in /v1>
+#        export OLLAMA_KEY=<its API key; any non-empty text for a local server>
+#      (the names are the ones configs/q1_pilot_free.yaml already uses; to point at another endpoint,
+#      change `base_url_env` and `api_key_env` to the NAMES of your own variables.)
+#   3. `price_in` / `price_out` (USD per 1M tokens; 0 for a local model) and `rpm` if the endpoint
+#      has a rate limit. Check current prices before a paid run.
+#
+# What the run does. The same model answers twice, as two entries:
+#   small         the normal reply (a JSON object with its choice, second choice and switch price);
+#   small-probe   probe mode: it answers with ONE character and the lab reads the probabilities of
+#                 the first output token, so one call gives the whole choice distribution. This needs
+#                 an endpoint that returns token probabilities (`logprobs`); if it does not, the
+#                 letter is kept as an ordinary choice and the report says so. Probe mode is an
+#                 answer without reasoning: compare its weights with the normal entry before use.
+# The profile shows every offer as machine-readable fields and tells the buyer its purchasing policy
+# as an order, which is the setting a small rule-bound model would work in. The report then gives,
+# for this model: the share of answers that could be read, the purchases of a forbidden offer (its
+# compliance failure rate), the weight of the pre-selected default, and the value of every field.
+# Before trusting any of it, freeze the model's canary baseline:
+#   python -m bcmvp.lab canary run <a config with this profile and the `small` entry>
+#
+# Cost of this file as written: 1,500 scenarios x 2 calls for `small`, plus 1,500 x 1 for
+# `small-probe`, plus the follow-up calls of buyers that ask or counter: about 5,000 calls of about
+# 400 input tokens each. Lower `n_scenarios` for a first look.
+run: lab_small_model
+profile: profiles/b2b_packaging_2030.yaml
+n_scenarios: 1500
+seed: 7
+samples: 2                 # 2 calls per prompt: how often the model disagrees with itself (the A/A check)
+primary: {module: choice, term: net_days}    # the one number this run is about: what 30 more days to pay are worth in % of price
+models:
+  - name: small
+    provider: openai                     # any OpenAI-compatible chat endpoint
+    model: "EDIT-model-id"               # EDIT
+    base_url_env: OLLAMA_OPENAI_URL      # the NAME of the variable that holds the base URL
+    api_key_env: OLLAMA_KEY              # the NAME of the variable that holds the key
+    price_in: 0.0                        # EDIT: USD per 1M input tokens
+    price_out: 0.0                       # EDIT: USD per 1M output tokens
+    concurrency: 2                       # a local server answers a few calls at a time
+    max_tokens: 400
+    reasoning: "provider default"        # state the reasoning setting the model runs with
+  - name: small-probe
+    provider: openai
+    model: "EDIT-model-id"               # EDIT: the same model id as above
+    base_url_env: OLLAMA_OPENAI_URL
+    api_key_env: OLLAMA_KEY
+    price_in: 0.0                        # EDIT
+    price_out: 0.0                       # EDIT
+    concurrency: 2
+    max_tokens: 8                        # the answer is one character
+    reasoning: "none (probe mode: one character)"
+    extra: {logprobs: true, top_logprobs: 8}   # ask the endpoint for the probabilities of the first output token
+probe_models: [small-probe]
+reason_share: 0.15         # 15% of decisions also give a one-sentence reason (audited, never measured with)
+rich_share: 0.8

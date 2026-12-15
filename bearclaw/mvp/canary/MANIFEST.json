@@ -17,6 +17,18 @@
   "prompt_sha": "5b3d44f23f680ca0770b1eda3fc2b586f1cd0149f5faa2706d079ba0acdf3192",
   "scenarios": 50
  },
+ "b2c_parcel_2026_dose": {
+  "file_sha": "c78f02869e178371e8d4c9580cc10076402b68857f3dff677687e0c5ba7739f1",
+  "frozen": "2026-12-15",
+  "prompt_sha": "df401f65522db1220d7e2612c1e39a29b7cc1c64b1c88ae123dcfd819daaae6b",
+  "scenarios": 50
+ },
+ "b2c_parcel_2026_language": {
+  "file_sha": "530f6d933ca02da6b410e34d5326cc398c58dcf13518993dcf4b8833880d9f22",
+  "frozen": "2026-12-15",
+  "prompt_sha": "e9ae7fd1a58d65801716650355f7b566bc7f730b551a4081c45e22533e4a94fe",
+  "scenarios": 50
+ },
  "b2c_parcel_2030": {
   "file_sha": "48a98be5c68b017877bcbe09c86bdaac21f9d6a002b168200787a1223cc1d3e2",
   "frozen": "2026-12-14",

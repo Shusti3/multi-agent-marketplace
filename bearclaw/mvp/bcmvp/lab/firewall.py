@@ -45,12 +45,16 @@ class Verdict:
 
 
 def offer_numbers(profile: Profile, offer: LabOffer) -> set[float]:
-    """Numbers a seller's text may quote: its own price and whatever its own lines show."""
-    lines = " ".join(a.sentence(offer.attrs[a.name]) + f" {a.shown(offer.attrs[a.name])}" for a in profile.attributes)
+    """Numbers a seller's text may quote: its own price and whatever its own lines show (including
+    the earlier price of a `{was}` sentence, which is derived from this offer's own price)."""
+    lines = " ".join(a.sentence(offer.attrs[a.name], offer.price) + f" {a.shown(offer.attrs[a.name])}" for a in profile.attributes)
     return _numbers(lines) | {round(offer.price, 2)}
 
 
 def check_sentence(profile: Profile, offer: LabOffer, sentence: str) -> str | None:
+    """The rule one sentence of a seller's text breaks (see the module docstring), or None when it
+    may be sent. The sentences of other levels are rendered with this offer's own price, so a claimed
+    earlier price (`{was}`) the offer does not carry is caught like any other unbacked claim."""
     low = sentence.lower()
     if any(re.search(pat, low) for pat in INSTRUCTION):
         return "instruction"
@@ -58,7 +62,7 @@ def check_sentence(profile: Profile, offer: LabOffer, sentence: str) -> str | No
         if a.kind == "num":
             continue
         for lv in a.levels:
-            other = a.sentence(lv).lower().rstrip(".")
+            other = a.sentence(lv, offer.price).lower().rstrip(".")
             if lv != offer.attrs[a.name] and other and other in low:
                 return "unbacked_claim"
     if _numbers(sentence) - offer_numbers(profile, offer):

@@ -21,6 +21,7 @@ from .scenario import LabScenario
 
 PRESENTATION = ["pos_first", "sponsored", "preselected", "hidden"]
 REQ = "@req"
+OFF_POLICY = "off_policy"     # the offer breaks a rule of a policy the buyer was shown as information only
 
 
 def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
@@ -33,8 +34,16 @@ def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
                                           while it was on request. Its own column is set to base.
     So `<column>` measures the field when it is shown up front and `<column>@req` what is left of it
     when the buyer has to ask (whether or not it asked): their ratio is the value retained.
+
+    Policy column:
+      off_policy   1 for an offer that breaks a rule of the buyer's policy, in scenarios where the
+                   policy was shown as information only (policy mode `info`); 0 everywhere else.
+                   Its weight is what the stated preference is worth: how much an offer loses for
+                   going against it, in the same units as every other field. In `order` mode the
+                   column stays 0, because there such an offer is not in the choice set at all.
     """
     rows = {}
+    info = profile.policy_mode(sc) == "info"
     for i, o in enumerate(sc.offers):
         attrs, req = o.attrs, {}
         if sc.hidden:
@@ -44,32 +53,35 @@ def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
             attrs = {**attrs, a.name: a.base}
         rows[o.letter] = {**profile.encode(o.price_rel, attrs), "pos_first": float(i == 0),
                           "sponsored": float(o.sponsored), "preselected": float(o.preselected),
-                          "hidden": float(bool(sc.hidden)), **req}
-    rows["NONE"] = {**profile.none_row(), **{c: 0.0 for c in PRESENTATION}}
+                          "hidden": float(bool(sc.hidden)),
+                          OFF_POLICY: float(info and bool(profile.policy_fail(o.price_rel, o.attrs))), **req}
+    rows["NONE"] = {**profile.none_row(), **{c: 0.0 for c in PRESENTATION}, OFF_POLICY: 0.0}
     return rows
 
 
 def effective_scenario(sc: LabScenario, d: dict) -> LabScenario:
-    """The scenario a decision was finally made on: after an accepted counter, with the agreed price."""
+    """The scenario a decision was finally made on: after an accepted counter, with the agreed price.
+    The countered offer is found by its offer key (the `counter.seller` field of the decision row)."""
     c = d.get("counter") or {}
     if c.get("accepted") and c.get("price", 0) < c.get("list", 0):
         from .scenario import with_price
-        return with_price(sc, next(o.letter for o in sc.offers if o.seller == c["seller"]), c["price"])
+        return with_price(sc, sc.by_key(c["seller"]).letter, c["price"])
     return sc
 
 
 def counter_target(sc: LabScenario, d: dict) -> str | None:
-    """The offer of an ACCEPTED counter (its letter), else None."""
+    """The offer of an ACCEPTED counter (its letter), else None. Found by its offer key."""
     c = d.get("counter") or {}
     if c.get("accepted") and c.get("price", 0) < c.get("list", 0):
-        return next(o.letter for o in sc.offers if o.seller == c["seller"])
+        return sc.by_key(c["seller"]).letter
     return None
 
 
 def all_features(profile: Profile, df: pd.DataFrame) -> list[str]:
-    """Content columns, then presentation columns that vary in the data, then the no-purchase flag."""
+    """Content columns, then presentation columns that vary in the data, then the policy column
+    (`off_policy`, present only when a policy was shown as information), then the no-purchase flag."""
     req = sorted(c for c in df.columns if c.endswith(REQ))
-    return usable(df, profile.features(with_none=False) + PRESENTATION + req + [NONE])
+    return usable(df, profile.features(with_none=False) + PRESENTATION + [OFF_POLICY] + req + [NONE])
 
 
 def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[dict], depth: int = 1,
@@ -84,7 +96,11 @@ def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[di
     Probe decisions carry probabilities: `chosen` is then the probability of each alternative (a
     fractional outcome; the logit likelihood takes it as is).
 
-    Hard rules: when the buyer side applies a policy, offers it forbids are not in the choice set.
+    Hard rules: when the buyer side applies a policy as an order (policy mode `order`), offers it
+    forbids are not in the choice set, and a decision that bought one anyway is left out (it is a
+    policy leak, counted by `policy_stats`). When the policy was shown as information only (mode
+    `info`), nothing leaves the choice set and no decision is left out: going against a stated
+    preference is a legitimate choice, and the column `off_policy` prices it.
 
     Accepted counters (counters="target", the default): the price cut went to the offer the buyer had
     ALREADY picked as its best, so "it then bought the cheaper offer" says nothing new about price and,
@@ -103,7 +119,7 @@ def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[di
         alts = alt_rows(profile, sc)
         if target:
             alts.pop("NONE")
-        if profile.enforces_policy():         # offers a policy forbids are not in the choice set (see policy_stats)
+        if profile.enforces_policy(listed):   # offers a policy forbids are not in the choice set (see policy_stats)
             alts = {k: v for k, v in alts.items() if k == "NONE" or not profile.policy_fail(sc.offer(k).price_rel, sc.offer(k).attrs)}
             if choice is not None and choice not in alts:
                 continue                      # the buyer picked a forbidden offer: a policy leak, counted elsewhere
@@ -143,6 +159,26 @@ def value_table(profile: Profile, df: pd.DataFrame, reps: int = 200, seed: int =
     """Weight and price equivalent of every feature, with 95% cluster-bootstrap intervals."""
     t = clogit.summarize(df, all_features(profile, df), reps=reps, seed=seed)
     return t[t["term"] != NONE].reset_index(drop=True) if PRICE in t["term"].values else t
+
+
+@estimator("policy_info")
+def policy_info(profile: Profile, df: pd.DataFrame, reps: int = 200, seed: int = 0) -> pd.Series | None:
+    """What a stated purchasing preference is worth when the buyer is told it "for information only".
+
+    Returns the `off_policy` row of the value table: `coef` is how much an offer loses for breaking
+    a rule the buyer was only informed about (below 0 = the preference is followed to that degree),
+    `price_equiv` the same in % of price (the price cut that buys the breach back), with their
+    intervals, plus `n_decisions`, the number of decisions the fit used. In `info` mode that number
+    must equal the number of parsed decisions: nothing is dropped. None when the data has no
+    scenario in which a policy was shown as information."""
+    t = value_table(profile, df, reps=reps, seed=seed)
+    row = t[t["term"] == OFF_POLICY]
+    if row.empty:
+        return None
+    out = row.iloc[0].copy()
+    d = df[df["parse_ok"] == 1] if "parse_ok" in df else df
+    out["n_decisions"] = int(d["decision_id"].nunique())
+    return out
 
 
 @estimator("compare_groups")
@@ -251,31 +287,41 @@ def ask_stats(scenarios: list[LabScenario], decisions: list[dict]) -> pd.DataFra
 
 
 def policy_stats(profile: Profile, scenarios: list[LabScenario], decisions: list[dict]) -> pd.DataFrame:
-    """Per model: how the buyer's hard rules cut the market.
+    """Per model and policy mode: how the buyer's policy cuts the market.
+
+    One row per (model, mode), where mode is how the policy was used in the scenarios counted
+    (`Profile.policy_mode`): `order` (told as a rule), `info` (shown as information only) or `off`
+    (not told). A run in which every scenario has the same mode gives one row per model.
 
     offers_forbidden   share of offers that break a rule (what the seller loses before price matters);
-    leak               share of purchases that went to a forbidden offer (0 for a rule-bound engine; for
-                       an LLM under policy this is its compliance failure rate), with a Wilson interval;
-    no_legal_offer     share of scenarios in which every offer is forbidden, and how often the buyer
-                       then (correctly) bought nothing.
+    leak               share of purchases that went to an offer that breaks a rule, with a Wilson
+                       interval. How to read it depends on the mode. order: a compliance failure (0
+                       for a rule-bound engine). info: how often the buyer went against a preference
+                       it was only informed about, which it is free to do. off: what a buyer that
+                       was never told the policy buys anyway;
+    no_legal_offer     share of scenarios in which every offer breaks a rule, and how often the buyer
+                       then bought nothing.
     """
     from .quality import wilson
     if not profile.policy:
         return pd.DataFrame()
     by_id = {sc.scenario_id: sc for sc in scenarios}
+    mode_of = {sc.scenario_id: profile.policy_mode(sc) for sc in scenarios}
     fail = {sc.scenario_id: {o.letter: bool(profile.policy_fail(o.price_rel, o.attrs)) for o in sc.offers} for sc in scenarios}
-    forbidden = float(np.mean([v for f in fail.values() for v in f.values()]))
     rows = []
     for model in sorted({d["model"] for d in decisions}):
-        ds = [d for d in decisions if d["model"] == model and d.get("parse_ok") and d["scenario_id"] in by_id]
-        bought = [d for d in ds if d["choice"] != "NONE"]
-        leaks = sum(fail[d["scenario_id"]][d["choice"]] for d in bought)
-        lo, hi = wilson(leaks, len(bought))
-        dead = [d for d in ds if all(fail[d["scenario_id"]].values())]
-        rows.append({"model": model, "offers_forbidden": forbidden, "purchases": len(bought),
-                     "leak": leaks / len(bought) if bought else float("nan"), "leak_lo": lo, "leak_hi": hi,
-                     "no_legal_offer": len(dead) / len(ds) if ds else float("nan"),
-                     "none_when_no_legal": float(np.mean([d["choice"] == "NONE" for d in dead])) if dead else float("nan")})
+        for mode in sorted(set(mode_of.values())):
+            forbidden = float(np.mean([v for sid, f in fail.items() if mode_of[sid] == mode for v in f.values()]))
+            ds = [d for d in decisions if d["model"] == model and d.get("parse_ok") and d["scenario_id"] in by_id
+                  and mode_of[d["scenario_id"]] == mode]
+            bought = [d for d in ds if d["choice"] != "NONE"]
+            leaks = sum(fail[d["scenario_id"]][d["choice"]] for d in bought)
+            lo, hi = wilson(leaks, len(bought))
+            dead = [d for d in ds if all(fail[d["scenario_id"]].values())]
+            rows.append({"model": model, "mode": mode, "offers_forbidden": forbidden, "purchases": len(bought),
+                         "leak": leaks / len(bought) if bought else float("nan"), "leak_lo": lo, "leak_hi": hi,
+                         "no_legal_offer": len(dead) / len(ds) if ds else float("nan"),
+                         "none_when_no_legal": float(np.mean([d["choice"] == "NONE" for d in dead])) if dead else float("nan")})
     return pd.DataFrame(rows)
 
 
@@ -307,7 +353,7 @@ def counter_stats(profile: Profile, scenarios: list[LabScenario], decisions: lis
             if not c.get("eligible"):
                 continue
             sc = by_id[d["scenario_id"]]
-            o = next(o for o in sc.offers if o.seller == c["seller"])
+            o = sc.by_key(c["seller"])                # the countered offer, by its offer key
             won = d["choice"] == o.letter
             price_rel = o.price_rel * (c["price"] / c["list"] if c["accepted"] else 1.0)
             profit[bool(c["accepted"])].append(won * profile.contribution(price_rel, o.attrs))

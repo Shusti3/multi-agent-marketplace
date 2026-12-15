@@ -12,15 +12,30 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 
 from ..core.llm import LLMClient, ModelSpec
 from . import estimate, quality
 from .profile import PRICE, Profile, load_profile
 from .quality import ESTIMATORS, recovery
 from .run import ROOT, run_decisions, scripted_agents
-from .scenario import LabScenario, generate
+from .scenario import LabScenario, generate, offer_key
 
 B2C = ROOT / "profiles" / "b2c_parcel_2026.yaml"
+B2B = ROOT / "profiles" / "b2b_packaging_2026.yaml"
+
+
+def variant(path: str | Path, capabilities: dict | None = None, truth: dict | None = None) -> Profile:
+    """A profile file loaded with some switches (`capabilities`) and some scripted-truth values
+    replaced. The changed file goes through the normal loader, so a check that plants a value also
+    checks that a profile file may carry it. Nothing is written to the profile folder."""
+    raw = yaml.safe_load(Path(path).read_text())
+    raw["capabilities"] = {**(raw.get("capabilities") or {}), **(capabilities or {})}
+    raw["truth"] = {**(raw.get("truth") or {}), **(truth or {})}
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / Path(path).name
+        f.write_text(yaml.safe_dump(raw, sort_keys=False))
+        return load_profile(f)
 
 
 def simulate(profile: Profile, scenarios: list[LabScenario], samples: int = 1, agents: dict | None = None,
@@ -261,8 +276,8 @@ def check_challenge() -> dict:
         exp = []
         for tw in (s for s in sc if s.twin_of and s.meta["step"] == r["step"]):
             b = by_id[tw.twin_of]
-            pb = buyer.probs(b)[next(o.letter for o in b.offers if o.seller == tw.meta["target"])]
-            pt = buyer.probs(tw)[next(o.letter for o in tw.offers if o.seller == tw.meta["target"])]
+            pb = buyer.probs(b)[b.by_key(tw.meta["target"]).letter]
+            pt = buyer.probs(tw)[tw.by_key(tw.meta["target"]).letter]
             exp.append(pt - pb)
         price_ok &= bool(r["lo"] - 0.01 <= np.mean(exp) <= r["hi"] + 0.01)
     ok = (obey["detected"] and obey["effect"] > 0 and not calm["detected"] and order["detected"] and order["effect"] > 0
@@ -435,7 +450,7 @@ def check_counters() -> dict:
         for d in simulate(p, mixed):
             c = d.get("counter") or {}
             if c.get("eligible"):
-                o = next(o for o in by_id[d["scenario_id"]].offers if o.seller == c["seller"])
+                o = by_id[d["scenario_id"]].by_key(c["seller"])
                 rel = o.price_rel * (c["price"] / c["list"] if c["accepted"] else 1.0)
                 out.append((d["choice"] == o.letter) * p.contribution(rel, o.attrs))
         return float(np.mean(out))
@@ -467,14 +482,14 @@ def check_defeat() -> dict:
     for _, r in got["rows"].iterrows():
         s0 = by_id[r["scenario_id"]]
         u = interpret.utility_hat(p, true, s0)
-        lose, win = (next(o for o in s0.offers if o.seller == r[k]) for k in ("loser", "winner"))
+        lose, win = (s0.by_key(r[k]) for k in ("loser", "winner"))
         gap = u[win.letter] - u[lose.letter]
         err.append(abs(r["cut"] - (0.0 if gap <= 0 else 1 - np.exp(gap / true[PRICE]))))
         if 0.02 < r["cut"] < 0.15 and r["scenario_id"] not in pairs:
             t = with_price(s0, lose.letter, lose.price * (1 - r["cut"]))
             t.scenario_id = f"{s0.scenario_id}~cut"                       # a new id = fresh randomness
             again.append(t)
-            pairs[r["scenario_id"]] = (lose.seller, win.seller)
+            pairs[r["scenario_id"]] = (offer_key(lose), offer_key(win))
     wins = {"loser": 0, "winner": 0}
     buyer = ScriptedBuyer(p)
     for t in again:
@@ -482,8 +497,8 @@ def check_defeat() -> dict:
         for k in range(4):
             c = buyer.decide(t, k)["choice"]
             if c != "NONE":
-                wins["loser"] += t.offer(c).seller == lose
-                wins["winner"] += t.offer(c).seller == win
+                wins["loser"] += offer_key(t.offer(c)) == lose
+                wins["winner"] += offer_key(t.offer(c)) == win
     level = wins["loser"] / max(1, wins["loser"] + wins["winner"])
     ok = float(np.mean(err)) < 0.015 and 0.42 < level < 0.58 and len(again) > 150
     return {"ok": bool(ok), "mean_abs_error": float(np.mean(err)), "after_cut_loser_share": level, "replayed": len(again),
@@ -578,13 +593,14 @@ def check_panel() -> dict:
 
 
 def canary_entry(p: Profile, scenarios: list[LabScenario], buyer, samples: tuple, started: str) -> dict:
-    """A canary ledger entry made by a scripted buyer on the given call numbers (new numbers = new randomness)."""
+    """A canary ledger entry made by a scripted buyer on the given call numbers (new numbers = new randomness).
+    Offers are stored by their key, as in `canary.run`."""
     choices = {}
     for s in scenarios:
         picks = [buyer.decide(s, k)["choice"] for k in samples]
-        choices[s.scenario_id] = ["NONE" if c == "NONE" else s.offer(c).seller for c in picks]
+        choices[s.scenario_id] = ["NONE" if c == "NONE" else offer_key(s.offer(c)) for c in picks]
     return {"profile": p.name, "model": "m", "started": started, "choices": choices, "canary_sha": "x",
-            "cheapest": {s.scenario_id: min(s.offers, key=lambda o: o.price).seller for s in scenarios}}
+            "cheapest": {s.scenario_id: offer_key(min(s.offers, key=lambda o: o.price)) for s in scenarios}}
 
 
 def canary_power(scale: dict, trials: int = 8, calls: int = 4) -> dict:
@@ -619,6 +635,32 @@ def check_canary() -> dict:
     return {"ok": bool(ok), "false_alarm_rate": same["flagged"], "other_tastes_flagged": other["flagged"],
             "pays_more_flagged": richer["flagged"], "pays_more_cheapest_share": richer["cheapest_share"],
             "pays_more_changed_picks": richer["changed_picks"]}
+
+
+@recovery("policy_info")
+def check_policy_info() -> dict:
+    """A policy shown "for information only" is priced, not enforced, and nothing is dropped.
+
+    The 2026 B2B profile is loaded with `policy_mode: info` and a planted penalty of -0.6 utility
+    for an offer that breaks a rule. With the profile's noise of 0.3 the logit must find a weight of
+    -2.0 on `off_policy`. Known answers: (1) the fitted weight is within 3 standard errors of -2.0;
+    (2) every parsed decision is in the fit, including those that bought an offer the policy
+    advises against (in `order` mode those decisions would be left out and the offers removed)."""
+    p = variant(B2B, capabilities={"policy_mode": "info"}, truth={"policy_info": -0.6})
+    sc = one_type(p, 3000, seed=91, btype="cash_manager", intent="hot")
+    ds = simulate(p, sc)
+    df = estimate.long_rows(p, sc, ds)
+    r = estimate.policy_info(p, df, reps=60)
+    true = float(p.truth["policy_info"]) / float(p.truth["noise"])
+    parsed = sum(int(bool(d.get("parse_ok"))) for d in ds)
+    st = estimate.policy_stats(p, sc, ds).iloc[0]
+    ok = (r is not None and abs(r["coef"] - true) <= 3 * r["se_model"] and int(r["n_decisions"]) == parsed == len(ds)
+          and st["mode"] == "info" and st["leak"] > 0.02)
+    return {"ok": bool(ok), "planted": true, "fitted": float(r["coef"]), "se": float(r["se_model"]),
+            "fitted_decisions": int(r["n_decisions"]), "parsed_decisions": int(parsed),
+            "bought_against_preference": float(st["leak"])}
+
+
 
 
 def run_all(verbose: bool = False) -> bool:

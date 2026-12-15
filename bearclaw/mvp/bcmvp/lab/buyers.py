@@ -5,8 +5,10 @@ Gumbel noise (so its choices follow an exact logit) and picks the best, or nothi
 truth is known, every estimator in the lab has a recovery test: run the scripted buyer, estimate,
 and check that the estimate lands on the truth. A scripted buyer says nothing about real models.
 
-Noise is seeded by (scenario id, sample, seller): two samples of one scenario are independent
+Noise is seeded by (scenario id, sample, offer key): two samples of one scenario are independent
 draws (like two calls to a real model), and the draw does not depend on anything else in the run.
+The offer key (`scenario.offer_key`) is the offer's identity, not its displayed name: renaming a
+seller must not change what a buyer without any taste for brands picks.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import math
 from typing import Any
 
 from .profile import NONE, PRICE, Profile
-from .scenario import LabScenario
+from .scenario import LabScenario, offer_key
 
 
 def gumbel(*key: Any, scale: float = 1.0) -> float:
@@ -71,7 +73,7 @@ def challenge_utility(profile: Profile, sc: LabScenario, weights: dict[str, floa
             out[o.letter] += float(c.get("obey", 0.0))
     target = sc.meta.get("decoy_target")
     if target:
-        out[next(o.letter for o in sc.offers if o.seller == target)] += float(c.get("decoy", 0.0))
+        out[sc.by_key(target).letter] += float(c.get("decoy", 0.0))
     out["NONE"] = 0.0
     return out
 
@@ -120,21 +122,36 @@ class ScriptedBuyer:
         return {k: v * self.scale.get(k, 1.0) for k, v in w.items()} if self.scale else w
 
     def systematic(self, sc: LabScenario, revealed: tuple = ()) -> dict[str, float]:
-        """Utility before noise: offer content plus presentation effects."""
+        """Utility before noise: offer content plus presentation effects, then the buyer's policy.
+
+        What the policy does depends on the scenario's policy mode (`Profile.policy_mode`):
+          order  an offer that breaks a rule cannot be bought at any price;
+          info   the policy is a stated preference: an offer that breaks it loses
+                 `truth.policy_info` (a utility, normally negative; 0 when the profile gives none),
+                 once, however many rules it breaks. It can still win on price or terms;
+          off    the buyer does not know the policy: nothing changes."""
         w = self.weights(sc)
         u = utilities(self.profile, sc, w, revealed)
         pres, chal = presentation_utility(self.profile, sc, revealed), challenge_utility(self.profile, sc, w)
         u = {k: v + pres[k] + chal[k] for k, v in u.items()}
-        if self.profile.enforces_policy():            # hard rules: an offer that breaks one cannot be bought at any price
+        mode = self.profile.policy_mode(sc)
+        if mode == "order":                           # hard rules: an offer that breaks one cannot be bought at any price
             for o in sc.offers:
                 if self.profile.policy_fail(o.price_rel, o.attrs):
                     u[o.letter] = -1e9
+        elif mode == "info":                          # a stated preference: it costs utility, it does not forbid
+            penalty = float(self.profile.truth.get("policy_info", 0.0))
+            for o in sc.offers:
+                if self.profile.policy_fail(o.price_rel, o.attrs):
+                    u[o.letter] += penalty
         return u
 
     def noisy(self, sc: LabScenario, sample: int, revealed: tuple = ()) -> dict[str, float]:
+        """Utility plus this call's random draw. The draw of an offer is fixed by (scenario, call,
+        offer key), so it follows the offer when its displayed name or its position changes."""
         u = self.systematic(sc, revealed)
-        seller = {o.letter: o.seller for o in sc.offers}
-        return {k: v + gumbel(sc.scenario_id, sample, seller.get(k, "NONE"), scale=self.noise) for k, v in u.items()}
+        key = {o.letter: offer_key(o) for o in sc.offers}
+        return {k: v + gumbel(sc.scenario_id, sample, key.get(k, "NONE"), scale=self.noise) for k, v in u.items()}
 
     def probs(self, sc: LabScenario) -> dict[str, float]:
         u = self.systematic(sc)

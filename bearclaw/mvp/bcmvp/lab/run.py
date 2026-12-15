@@ -9,6 +9,9 @@ like the locked experiment's calls.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import importlib
+import inspect
 import json
 import math
 import subprocess
@@ -22,7 +25,7 @@ from ..core.llm import LLMClient, ModelSpec, parse_json_reply
 from ..modules.choice import normalize_choice
 from .buyers import ScriptedBuyer, gumbel_u
 from .profile import Profile, load_profile
-from .scenario import (PROBE_NONE, LabScenario, counter_message, generate, parse_ask, parse_counter, render,
+from .scenario import (PROBE_NONE, LabScenario, counter_message, generate, offer_key, parse_ask, parse_counter, render,
                        reply_format, reveal_message, with_price)
 
 ROOT = Path(__file__).resolve().parents[2]      # bearclaw/mvp
@@ -65,7 +68,8 @@ def probe_probs(sc: LabScenario, text: str, logprobs: list | None) -> dict | Non
     Real providers: `logprobs` holds the top alternatives of the first token. Mass on anything that
     is not a valid letter is dropped and reported as 1 - prob_mass. Scripted buyers return
     {"probs": {...}} as text. Returns None when no probabilities are available (the caller then falls
-    back to the single letter in the text).
+    back to the single letter in the text), and also when the `probs` of a scripted reply are not
+    numbers: a reply in an unknown shape is never read as a decision.
     """
     valid = {**{L: L for L in sc.letters()}, PROBE_NONE: "NONE"}
     if logprobs:
@@ -80,10 +84,28 @@ def probe_probs(sc: LabScenario, text: str, logprobs: list | None) -> dict | Non
         return None
     parsed = parse_json_reply(text) or {}
     if isinstance(parsed.get("probs"), dict):
-        pr = {k: float(parsed["probs"].get(k, 0.0)) for k in valid.values()}
+        try:
+            pr = {k: float(parsed["probs"].get(k, 0.0)) for k in valid.values()}
+        except (TypeError, ValueError):
+            return None
         total = sum(pr.values())
         return {"probs": {k: v / total for k, v in pr.items()}, "prob_mass": total} if total > 0 else None
     return None
+
+
+def probe_letter(sc: LabScenario, text: str) -> str | None:
+    """The choice in a probe-mode reply that came without probabilities: an offer letter, "NONE", or
+    None when the reply is not in the format that was asked for.
+
+    Probe mode asks for exactly one character. The reply is accepted only when, after dropping
+    surrounding spaces, quotes and one closing full stop, exactly one character is left and it is an
+    offer letter or N. Anything longer (a sentence, a JSON object, a word that happens to start with
+    an offer letter) is an unreadable reply, recorded as `parse_ok: 0`, never as a choice."""
+    t = str(text).strip().strip('"\'').strip()
+    t = (t[:-1] if t.endswith(".") else t).strip().upper()
+    if len(t) != 1:
+        return None
+    return "NONE" if t == PROBE_NONE else t if t in sc.letters() else None
 
 
 async def decide(client: LLMClient, profile: Profile, sc: LabScenario, spec: ModelSpec, sample: int,
@@ -137,7 +159,8 @@ async def decide(client: LLMClient, profile: Profile, sc: LabScenario, spec: Mod
                 accepted = eligible and not held_out
                 if accepted and price < sc.offer(letter).price:
                     final = with_price(sc, letter, price)
-                row["counter"] = {"valid": True, "letter": letter, "seller": sc.offer(letter).seller, "price": price,
+                # `seller` holds the offer KEY (scenario.offer_key), the name of the field is kept for old runs
+                row["counter"] = {"valid": True, "letter": letter, "seller": offer_key(sc.offer(letter)), "price": price,
                                   "list": sc.offer(letter).price, "eligible": bool(eligible), "held_out": bool(held_out),
                                   "accepted": bool(accepted)}
                 ctx["scenario"] = final
@@ -149,8 +172,7 @@ async def decide(client: LLMClient, profile: Profile, sc: LabScenario, spec: Mod
         if pp:
             row.update({**pp, "choice": max(pp["probs"], key=pp["probs"].get), "parse_ok": 1})
         else:   # no probabilities from this provider: keep the letter as an ordinary choice
-            letter = res.text.strip().strip('"\'').upper()[:1]
-            choice = "NONE" if letter == PROBE_NONE else letter if letter in sc.letters() else None
+            choice = probe_letter(sc, res.text)
             row.update({"choice": choice, "parse_ok": int(choice is not None)})
     else:
         row.update(parse_decision(final, res.text))
@@ -179,21 +201,85 @@ async def run_decisions(client: LLMClient, profile: Profile, scenarios: list[Lab
 def model_specs(cfg_models: list[dict], profile: Profile | None = None) -> list[ModelSpec]:
     """Model specs of a config. A scripted buyer's answer depends on the profile's truth, not only on
     the prompt, so the profile hash goes into its cache key: editing a profile can never serve a
-    stale scripted answer from the cache. Real models are keyed by the prompt alone, as before."""
-    specs = [ModelSpec(**m) for m in cfg_models]
+    stale scripted answer from the cache. For the same reason a scripted entry that names its own
+    callable (`extra: {callable: ...}`) carries a hash of that callable's source code: editing the
+    ranker can never serve its old answers. Real models are keyed by the prompt alone, as before."""
+    # `maker` (who trained the model) is a label for reports and for counting makers when several models
+    # share one endpoint. ModelSpec has no such field, so it is taken off here and never reaches the cache key.
+    specs = [ModelSpec(**{k: v for k, v in m.items() if k != "maker"}) for m in cfg_models]
     for m in specs:
         if m.provider == "scripted" and profile is not None:
             m.extra = {**m.extra, "truth": profile.sha()}
+            if m.extra.get("callable"):
+                m.extra["code"] = callable_sha(str(m.extra["callable"]))
     return specs
+
+
+def load_callable(path: str) -> Any:
+    """The function named by "package.module:function" (the form used in a config's
+    `extra: {callable: ...}`). A name that cannot be found stops the run before the first call."""
+    module, sep, name = str(path).partition(":")
+    if not sep or not module or not name:
+        raise ValueError(f"callable must be written as 'package.module:function', got {path!r}")
+    try:
+        fn = getattr(importlib.import_module(module), name)
+    except (ImportError, AttributeError) as e:
+        raise ValueError(f"callable {path!r} cannot be loaded: {e}") from e
+    if not callable(fn):
+        raise ValueError(f"callable {path!r} is not a function")
+    return fn
+
+
+def callable_sha(path: str) -> str:
+    """Short hash of the source code of a configured callable, for the cache key of its answers.
+    When the source cannot be read (a built-in), the name alone is hashed."""
+    fn = load_callable(path)
+    try:
+        src = inspect.getsource(inspect.getmodule(fn) or fn)
+    except (OSError, TypeError):
+        src = path
+    return hashlib.sha256(src.encode()).hexdigest()[:12]
+
+
+def external_agent(fn: Any, profile: Profile) -> Any:
+    """Wrap a configured callable `(messages, context) -> str` as a scripted agent of the lab.
+
+    The callable stands in for a buyer that is not an LLM (a ranker, a rule set, a small model
+    served elsewhere). It gets what a scripted buyer gets: the messages a model would see and a
+    context with `scenario`, `sample`, `probe`, `revealed`, `countered`; the wrapper adds `profile`,
+    so a ranker can apply the buyer's policy. Whatever it returns is recorded as the reply text. A
+    return value that is not text is written down as it is (its `repr`) and then fails to parse, so
+    it shows up as `parse_ok: 0` instead of stopping the run or being read as a choice."""
+    def text(out: Any) -> str:
+        """The reply as text: a string is kept as it is, anything else is written down as its `repr`."""
+        return out if isinstance(out, str) else repr(out)
+
+    def agent(messages: list[dict], context: dict) -> Any:
+        """Ask the configured callable for one decision, handing it the profile along with the context."""
+        out = fn(messages, {**context, "profile": profile})
+        if inspect.isawaitable(out):
+            async def wait() -> str:
+                """Wait for a callable that answers asynchronously, then return its reply as text."""
+                return text(await out)
+            return wait()
+        return text(out)
+
+    return agent
 
 
 def scripted_agents(profile: Profile, models: list[ModelSpec]) -> dict[str, Any]:
     """A scripted buyer for every model with provider "scripted" (name is free). All share the profile's
     truth unless the model entry carries `extra: {scripted: {noise, scale: {feature: factor},
-    switch_bias}}`, which makes it a different stand-in "model" (noisier, other tastes, over-promising)."""
+    switch_bias}}`, which makes it a different stand-in "model" (noisier, other tastes, over-promising).
+
+    A model entry with `extra: {callable: "package.module:function"}` is answered by that function
+    instead of a scripted buyer: the hook for a buyer that is not an LLM (see `external_agent` and
+    `lab/rankers.py` for an example). Its replies go through the same parser as a model's replies."""
     out = {}
     for m in models:
-        if m.provider == "scripted":
+        if m.provider == "scripted" and m.extra.get("callable"):
+            out[m.name] = external_agent(load_callable(str(m.extra["callable"])), profile)
+        elif m.provider == "scripted":
             k = dict(m.extra.get("scripted") or {})
             scale = {("ln_price_rel" if f == "ln_price" else f): v for f, v in (k.get("scale") or {}).items()}
             out[m.name] = ScriptedBuyer(profile, noise=k.get("noise"), scale=scale, switch_bias=float(k.get("switch_bias", 0.0)))

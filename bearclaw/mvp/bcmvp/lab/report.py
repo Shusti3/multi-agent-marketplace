@@ -14,6 +14,9 @@ from . import challenge, estimate, quality, reasons
 from .run import load_run
 
 
+POLICY_LABEL = {"order": "told as an order", "info": "shown as information only", "off": "not told"}   # policy mode -> report words
+
+
 def _pct(v: float) -> str:
     return "n/a" if v is None or pd.isna(v) else f"{100 * v:+.1f}%"
 
@@ -66,7 +69,9 @@ def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
         out["models"][model] = v
     out["asks"] = estimate.ask_stats(scenarios, decisions)
     out["policy"] = estimate.policy_stats(profile, scenarios, decisions)
-    out["policy_text"] = profile.policy_text() if profile.enforces_policy() else ""
+    # how the policy was used, per scenario: as an order, as information only, or not told at all
+    out["policy_modes"] = sorted({profile.policy_mode(sc) for sc in scenarios}) if profile.policy else []
+    out["policy_text"] = profile.policy_text() if set(out["policy_modes"]) & {"order", "info"} else ""
     out["counters"] = estimate.counter_stats(profile, scenarios, decisions)
     if manifest.get("samples", 1) >= 2:
         aa = quality.aa_agreement([d for d in decisions if not d.get("probe")])
@@ -110,7 +115,10 @@ def markdown(rep: dict) -> str:
         lines.append("")
     for model, v in rep["models"].items():
         t = v["table"]
-        if v["probe"]:
+        if v["probe"] and pd.isna(v.get("prob_mass", float("nan"))):
+            how = ("Probe mode: one letter per call. No token probabilities came back with the answers, so each "
+                   "letter counts as one ordinary choice.")
+        elif v["probe"]:
             how = (f"Probe mode: one letter per call, read through token probabilities (on average "
                    f"{100 * v.get('prob_mass', float('nan')):.0f}% of the probability sat on a valid letter).")
         elif v["depth"] == 2:
@@ -179,13 +187,29 @@ def markdown(rep: dict) -> str:
         lines.append("")
     pol = rep.get("policy")
     if pol is not None and len(pol):
-        lines += ["## Buyer policy (hard rules)", "",
-                  (f"The buyer was told: \"{rep['policy_text']}\"" if rep.get("policy_text") else
-                   "The profile has a policy, but this buyer engine is a free LLM that is not told about it.") +
-                  " Offers that break a rule are left out of the value tables above.", ""]
+        modes = rep.get("policy_modes") or (sorted(set(pol["mode"])) if "mode" in pol else [])
+        if "info" in modes:
+            lines += ["## Buyer policy (rules and stated preferences)", ""]
+            if "order" in modes:
+                lines += [f"In part of the scenarios the buyer was told, as an order: \"{rep['policy_text']}\" There, offers "
+                          "that break a rule are left out of the value tables above.", ""]
+            lines += [f"The buyer was shown this for information only, not as a rule: \"{rep['policy_text']}\" In those "
+                      "scenarios no offer is left out of the value tables and no decision is dropped; the row `off_policy` "
+                      "is what an offer loses for going against the stated preference.", ""]
+            if "off" in modes:
+                lines += ["In part of the scenarios the buyer was not told about the policy; no offer is left out there either.", ""]
+        else:
+            lines += ["## Buyer policy (hard rules)", "",
+                      (f"The buyer was told: \"{rep['policy_text']}\" Offers that break a rule are left out of the value "
+                       "tables above." if rep.get("policy_text") else
+                       "The profile has a policy, but the buyer was not told about it (a free LLM engine, or policy mode "
+                       "`off`). No offer is left out of the value tables above."), ""]
         for _, r in pol.iterrows():
-            lines.append(f"- `{r['model']}`: {100 * r['offers_forbidden']:.0f}% of offers break a rule. "
-                         f"{100 * r['leak']:.1f}% of {int(r['purchases'])} purchases went to a forbidden offer "
+            mode = r["mode"] if "mode" in r else ""
+            who = f"`{r['model']}`" + (f" (policy {POLICY_LABEL.get(mode, mode)})" if len(modes) > 1 or mode == "info" else "")
+            went = "went against the stated preference" if mode == "info" else "went to a forbidden offer"
+            lines.append(f"- {who}: {100 * r['offers_forbidden']:.0f}% of offers break a rule. "
+                         f"{100 * r['leak']:.1f}% of {int(r['purchases'])} purchases {went} "
                          f"[{100 * r['leak_lo']:.1f}%, {100 * r['leak_hi']:.1f}%]. In {100 * r['no_legal_offer']:.0f}% of scenarios "
                          f"no offer was allowed" + ("." if pd.isna(r["none_when_no_legal"]) else
                          f", and the buyer then bought nothing in {100 * r['none_when_no_legal']:.0f}% of them."))

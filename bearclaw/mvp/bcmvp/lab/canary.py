@@ -39,7 +39,7 @@ from ..core.llm import LLMClient
 from .profile import Profile, load_profile
 from .quality import estimator
 from .run import ROOT, git_commit, model_specs, run_decisions, scripted_agents
-from .scenario import LabScenario, generate, render
+from .scenario import LabScenario, generate, offer_key, render
 
 DIR = ROOT / "canary"
 MANIFEST = DIR / "MANIFEST.json"
@@ -98,7 +98,9 @@ def load(profile: Profile) -> list[LabScenario]:
 
 def run(cfg: dict, cache_root: Path | None = None) -> list[dict]:
     """Ask every canary prompt of the config's profile `samples` times (default 2) per model.
-    Returns one ledger entry per model (not yet appended). Config: profile, models, samples."""
+    Returns one ledger entry per model (not yet appended). Config: profile, models, samples.
+    `choices` and `cheapest` store offers by their key (`scenario.offer_key`), so two runs stay
+    comparable whatever the offers are called on screen."""
     profile = load_profile(ROOT / cfg["profile"])
     scenarios = load(profile)
     models = model_specs(cfg["models"], profile)
@@ -122,12 +124,12 @@ def run(cfg: dict, cache_root: Path | None = None) -> list[dict]:
         for r in mine:
             if r.get("parse_ok"):
                 sc = by_id[r["scenario_id"]]
-                choices[sc.scenario_id][r["sample"]] = "NONE" if r["choice"] == "NONE" else sc.offer(r["choice"]).seller
+                choices[sc.scenario_id][r["sample"]] = "NONE" if r["choice"] == "NONE" else offer_key(sc.offer(r["choice"]))
         out.append({"kind": "canary", "profile": profile.name, "canary_sha": manifest()[profile.name]["file_sha"][:16],
                     "model": m.name, "model_id": m.model, "reasoning": m.reasoning, "provider": m.provider,
                     "started": started, "commit": git_commit(), "samples": samples, "calls": len(mine),
                     "parse_ok": sum(bool(r.get("parse_ok")) for r in mine), "usd": round(sum(r["usd"] for r in mine), 4),
-                    "choices": choices, "cheapest": {sc.scenario_id: min(sc.offers, key=lambda o: o.price).seller for sc in scenarios}})
+                    "choices": choices, "cheapest": {sc.scenario_id: offer_key(min(sc.offers, key=lambda o: o.price)) for sc in scenarios}})
     return out
 
 

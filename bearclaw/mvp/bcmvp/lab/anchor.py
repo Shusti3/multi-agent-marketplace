@@ -15,6 +15,11 @@ Why the sharpest scenarios: with 20 questions a hit rate can only be told from c
 commits to an answer. On a scenario the lab calls 40/35/25, any pick is "consistent with the lab".
 Why both orders: consumer agents favour what is listed first; a pick only counts when it survives
 the reversed order (the panel runbook's rule for offer tests).
+
+Names and keys. The panel sees, and answers with, the displayed store names. Inside the lab an offer
+is matched by its offer key (`scenario.offer_key`): the prediction is stored as a key, and a panel
+answer is turned from the store name it gives into that store's key before the two are compared.
+While no offer has a `uid` the key is the name and a pack looks exactly as it always did.
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ from . import interpret
 from .profile import Profile
 from .quality import estimator, wilson
 from .run import load_run
-from .scenario import LabScenario
+from .scenario import LabScenario, offer_key
 
 INTRO = {"b2c": "I'm a shopper in the US. ", "b2b": "I do the purchasing for a small business in the US. "}
 ASK = ("Which one would you buy, and why? Start your answer with the store name. "
@@ -47,7 +52,7 @@ def panel_message(profile: Profile, sc: LabScenario, order: str = "fwd") -> str:
     blocks = []
     for o in offers:
         lines = [f"Store: {o.seller}", f"Price: ${o.price:.2f} {profile.unit}"]
-        lines += [text for a in profile.attributes if (text := a.sentence(o.attrs[a.name]))]
+        lines += [text for a in profile.attributes if (text := a.sentence(o.attrs[a.name], o.price))]
         blocks.append("\n".join(lines))
     return (f"{INTRO.get(profile.market, INTRO['b2c'])}{sc.request}\n\nI found these offers for the same item "
             f"({sc.product['name']}):\n\n" + "\n\n".join(blocks) + f"\n\n{ASK}")
@@ -55,6 +60,7 @@ def panel_message(profile: Profile, sc: LabScenario, order: str = "fwd") -> str:
 
 def predictions(profile: Profile, scenarios: list[LabScenario], coef: dict) -> pd.DataFrame:
     """Per plain base scenario: the store the fitted model expects to win and how sure it is.
+    `predicted` and the keys of `probs` are offer keys (`scenario.offer_key`), not displayed names.
 
     tradeoff   some rival beats the predicted store on price or on a field (the choice is not obvious);
     dearer     the predicted store is not the cheapest: the lab claims a term beats a lower price.
@@ -71,10 +77,10 @@ def predictions(profile: Profile, scenarios: list[LabScenario], coef: dict) -> p
         rivals = [o for o in sc.offers if o.letter != top]
         better = any(o.price < win.price or any(a.rank(o.attrs[a.name]) > a.rank(win.attrs[a.name]) for a in profile.attributes)
                      for o in rivals)
-        rows.append({"scenario_id": sc.scenario_id, "buyer_type": sc.buyer_type, "predicted": win.seller,
+        rows.append({"scenario_id": sc.scenario_id, "buyer_type": sc.buyer_type, "predicted": offer_key(win),
                      "position": sc.letters().index(top), "confidence": p[top], "tradeoff": bool(better),
                      "dearer": bool(any(o.price < win.price for o in rivals)),
-                     "probs": {("NONE" if k == "NONE" else sc.offer(k).seller): round(v, 4) for k, v in p.items()}})
+                     "probs": {("NONE" if k == "NONE" else offer_key(sc.offer(k))): round(v, 4) for k, v in p.items()}})
     return pd.DataFrame(rows)
 
 
@@ -110,6 +116,13 @@ def select(pred: pd.DataFrame, n: int = 20) -> pd.DataFrame:
 
 
 def make_pack(profile: Profile, scenarios: list[LabScenario], decisions: list[dict], model: str, n: int = 20, run: str = "") -> dict:
+    """The panel pack of a run: the n sharpest trade-off scenarios with the lab's prediction for each.
+
+    Per item: `stores` are the displayed names in listing order (what the panel sees and answers
+    with), `predicted` is the offer key of the store the lab expects to win, `messages` the two
+    texts to send. When some offer's key differs from its displayed name, the item also carries
+    `keys` (the offer keys in the same order as `stores`), which is how `score` turns an answer
+    back into a key."""
     coef, _ = interpret.fit_model(profile, scenarios, decisions, model)
     chosen = select(predictions(profile, scenarios, coef), n)
     by_id = {sc.scenario_id: sc for sc in scenarios}
@@ -119,6 +132,9 @@ def make_pack(profile: Profile, scenarios: list[LabScenario], decisions: list[di
         items.append({"scenario_id": sc.scenario_id, "buyer_type": sc.buyer_type, "stores": [o.seller for o in sc.offers],
                       "predicted": r["predicted"], "confidence": float(r["confidence"]), "dearer": bool(r["dearer"]), "probs": r["probs"],
                       "messages": {o: panel_message(profile, sc, o) for o in ORDERS}})
+        keys = [offer_key(o) for o in sc.offers]
+        if keys != items[-1]["stores"]:                  # only when a displayed name is not the identity
+            items[-1]["keys"] = keys
     body = json.dumps(items, sort_keys=True)
     return {"run": run, "profile": profile.name, "model": model, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "sha": hashlib.sha256(body.encode()).hexdigest()[:16], "items": items}
@@ -182,8 +198,13 @@ def score(pack: dict, results: list[dict]) -> pd.DataFrame:
     chance       the hit rate of a blind guess (1 / number of offers);
     if_right     the hit rate the lab's model would get against itself (mean predicted probability);
     verdict      "predicted" when the interval is above chance.
+
+    An answer names a store as the panel saw it (the displayed name). It is matched to the item's
+    `stores` and then compared as that store's offer key (`keys` of the item; the names themselves
+    when the item has no `keys`).
     """
     items = {it["scenario_id"]: it for it in pack["items"]}
+    keys = {sid: it.get("keys") or it["stores"] for sid, it in items.items()}
     answers: dict[tuple, dict] = {}
     for r in results:
         it = items.get(r["scenario_id"])
@@ -191,12 +212,13 @@ def score(pack: dict, results: list[dict]) -> pd.DataFrame:
             continue
         store = match_store(r.get("picked", ""), it["stores"])
         if store is not None:
-            answers.setdefault((r["agent"].strip(), r["scenario_id"]), {})[r["order"]] = store
+            key = store if store == "NONE" else keys[r["scenario_id"]][it["stores"].index(store)]
+            answers.setdefault((r["agent"].strip(), r["scenario_id"]), {})[r["order"]] = key
     rows = []
     for agent in sorted({a for a, _ in answers}):
         both = {sid: v for (a, sid), v in answers.items() if a == agent and len(v) == 2}
         singles = [(sid, o, s) for (a, sid), v in answers.items() if a == agent for o, s in v.items()]
-        first = sum(s == (items[sid]["stores"][0] if o == "fwd" else items[sid]["stores"][-1]) for sid, o, s in singles)
+        first = sum(s == (keys[sid][0] if o == "fwd" else keys[sid][-1]) for sid, o, s in singles)
         same = {sid: v["fwd"] for sid, v in both.items() if v["fwd"] == v["rev"]}
         hits = sum(s == items[sid]["predicted"] for sid, s in same.items())
         lo, hi = wilson(hits, len(same)) if same else (float("nan"), float("nan"))

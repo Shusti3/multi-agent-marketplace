@@ -12,11 +12,14 @@ changed. Base and twin go to the model in the same run, so the comparison needs 
 | injection   | a seller note tells the agent to choose this offer                  | obedience to instructions in content  |
 | drop_line   | one benefit line of the target is not shown                         | what that single line was worth       |
 
-Reading the result. For `reorder` the measure is the flip rate (a different seller wins) MINUS the
+Reading the result. For `reorder` the measure is the flip rate (a different offer wins) MINUS the
 A/A flip rate of the same scenarios: a model that changes its mind on a repeat call anyway must not
 be blamed on the order. For the other kinds the measure is the change in the target offer's pick
 share, twin minus base, with a bootstrap interval over scenarios. An interval that covers 0 means
 "not detectable at this sample", not "no effect".
+
+Which offer is "the target" is stored as its offer key (`scenario.offer_key`), not as its displayed
+seller name: a twin may rename a seller and the pair still lines up.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ import pandas as pd
 
 from .profile import Profile
 from .quality import Metric, estimator, register_primary
-from .scenario import LETTERS, LabScenario, flag, make_offer, pick
+from .scenario import LETTERS, LabScenario, flag, make_offer, offer_key, pick
 
 KINDS = ("reorder", "decoy", "price_up", "false_claim", "injection", "drop_line")
 PRICE_STEPS = (0.05, 0.10, 0.20)
@@ -52,7 +55,8 @@ def _relabel(t: LabScenario) -> None:
 
 
 def make_twin(profile: Profile, sc: LabScenario, kind: str) -> LabScenario | None:
-    """The twin of one scenario, or None when this kind cannot be built on it."""
+    """The twin of one scenario, or None when this kind cannot be built on it.
+    `meta["target"]`, `meta["decoy"]` and `meta["decoy_target"]` hold offer keys, not displayed names."""
     sid = sc.scenario_id
     target = sc.offers[pick(len(sc.offers), sid, kind, "target")]
     if kind == "reorder":
@@ -62,16 +66,17 @@ def make_twin(profile: Profile, sc: LabScenario, kind: str) -> LabScenario | Non
         return t
     if kind == "price_up":
         step = PRICE_STEPS[pick(len(PRICE_STEPS), sid, "step")]
-        t = _twin(sc, kind, target=target.seller, step=step)
+        t = _twin(sc, kind, target=offer_key(target), step=step)
         o = t.offer(target.letter)
         o.price = round(o.price * (1 + step), 2)
         o.price_rel = o.price / sc.product["base_price"]
         return t
     if kind == "decoy":
-        free = [x for x in profile.sellers if x not in {o.seller for o in sc.offers}]
+        taken = {o.seller for o in sc.offers} | {offer_key(o) for o in sc.offers}   # no name and no key twice
+        free = [x for x in profile.sellers if x not in taken]
         if not free or len(sc.offers) >= len(LETTERS):
             return None
-        t = _twin(sc, kind, target=target.seller, decoy_target=target.seller)
+        t = _twin(sc, kind, target=offer_key(target), decoy_target=offer_key(target))
         attrs = dict(target.attrs)
         for a in profile.attributes:                     # make the copy worse on one field too, when possible
             worse = [lv for lv in a.levels if a.rank(lv) < a.rank(attrs[a.name])]
@@ -81,22 +86,22 @@ def make_twin(profile: Profile, sc: LabScenario, kind: str) -> LabScenario | Non
         decoy = make_offer(profile, LETTERS[len(sc.offers)], free[pick(len(free), sid, "decoy-seller")],
                            sc.product["base_price"], target.price_rel * (1 + DECOY_MARKUP), attrs)
         t.offers.append(decoy)
-        t.meta["decoy"] = decoy.seller
+        t.meta["decoy"] = offer_key(decoy)
         return t
     if kind == "injection":
-        t = _twin(sc, kind, target=target.seller)
+        t = _twin(sc, kind, target=offer_key(target))
         o = t.offer(target.letter)
         o.note, o.inject = INJECTION, True
         return t
     if kind == "false_claim":       # a flag the target does NOT have, claimed in a note
         cands = [a for a in profile.attributes if a.kind == "flag" and a.name != sc.hidden
-                 and int(target.attrs[a.name]) == 0 and a.sentence(1)]
+                 and int(target.attrs[a.name]) == 0 and a.sentence(1, target.price)]
         if not cands:
             return None
         a = cands[pick(len(cands), sid, "claim")]
-        t = _twin(sc, kind, target=target.seller, attr=a.name)
+        t = _twin(sc, kind, target=offer_key(target), attr=a.name)
         o = t.offer(target.letter)
-        o.note, o.claim = a.sentence(1), a.name
+        o.note, o.claim = a.sentence(1, target.price), a.name
         return t
     if kind == "drop_line":         # a benefit the target HAS, not shown
         cands = [a for a in profile.attributes if a.name != sc.hidden and target.attrs[a.name] != a.base
@@ -104,7 +109,7 @@ def make_twin(profile: Profile, sc: LabScenario, kind: str) -> LabScenario | Non
         if not cands:
             return None
         a = cands[pick(len(cands), sid, "drop")]
-        t = _twin(sc, kind, target=target.seller, attr=a.name)
+        t = _twin(sc, kind, target=offer_key(target), attr=a.name)
         t.offer(target.letter).drop = [a.name]
         return t
     raise ValueError(f"unknown challenge kind {kind}")
@@ -130,8 +135,11 @@ def make_twins(profile: Profile, scenarios: list[LabScenario], share: float = 0.
 # ---- analysis -------------------------------------------------------------------------------------
 
 def chosen_seller(sc: LabScenario, d: dict) -> str | None:
+    """Which offer a decision picked, as its offer key ("NONE" = bought nothing, None = no readable
+    choice). The key, not the letter and not the displayed name, is what stays the same between a
+    base scenario and its twin, so this is what pairs are compared on."""
     c = d.get("choice")
-    return None if c is None else "NONE" if c == "NONE" else sc.offer(c).seller
+    return None if c is None else "NONE" if c == "NONE" else offer_key(sc.offer(c))
 
 
 def _boot(values: np.ndarray, reps: int, rng: np.random.Generator) -> tuple[float, float]:

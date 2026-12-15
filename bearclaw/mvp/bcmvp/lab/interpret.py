@@ -29,7 +29,7 @@ from . import estimate, quality, reasons
 from .profile import NONE, PRICE, Profile
 from .quality import estimator, wilson
 from .run import load_run
-from .scenario import LabScenario, pick
+from .scenario import LabScenario, offer_key, pick
 
 # ---- shared helpers ---------------------------------------------------------------------------------
 
@@ -47,9 +47,11 @@ def fit_model(profile: Profile, scenarios: list[LabScenario], decisions: list[di
 
 
 def utility_hat(profile: Profile, coef: dict, sc: LabScenario) -> dict[str, float]:
-    """Fitted utility of every alternative the buyer may choose (offers its policy forbids are left out)."""
+    """Fitted utility of every alternative the buyer may choose. Offers its policy forbids are left
+    out when the policy is an order in this scenario; when it was shown as information only they
+    stay in, and the fitted `off_policy` weight is part of their utility."""
     rows = estimate.alt_rows(profile, sc)
-    if profile.enforces_policy():
+    if profile.enforces_policy(sc):
         rows = {k: v for k, v in rows.items() if k == "NONE" or not profile.policy_fail(sc.offer(k).price_rel, sc.offer(k).attrs)}
     return {k: float(sum(coef.get(c, 0.0) * v for c, v in x.items())) for k, x in rows.items()}
 
@@ -75,14 +77,14 @@ def field_of(column: str) -> str:
 
 
 def picks_by_sample(scenarios: list[LabScenario], decisions: list[dict], model: str) -> dict[str, dict[int, str]]:
-    """scenario id -> sample -> seller chosen (or NONE)."""
+    """scenario id -> sample -> the offer chosen, as its offer key (or NONE)."""
     by_id = {sc.scenario_id: sc for sc in scenarios}
     out: dict[str, dict[int, str]] = {}
     for d in usable_decisions(decisions, model):
         sc = by_id.get(d["scenario_id"])
         if sc is None:
             continue
-        out.setdefault(sc.scenario_id, {})[d["sample"]] = "NONE" if d["choice"] == "NONE" else sc.offer(d["choice"]).seller
+        out.setdefault(sc.scenario_id, {})[d["sample"]] = "NONE" if d["choice"] == "NONE" else offer_key(sc.offer(d["choice"]))
     return out
 
 
@@ -104,7 +106,7 @@ def line_attribution(profile: Profile, scenarios: list[LabScenario], decisions: 
             continue
         base, target, name = by_id[t.twin_of], t.meta["target"], t.meta["attr"]
         obs = np.mean([v == target for v in picks[t.scenario_id].values()]) - np.mean([v == target for v in picks[t.twin_of].values()])
-        letter = next(o.letter for o in base.offers if o.seller == target)
+        letter = base.by_key(target).letter
         u = utility_hat(profile, coef, base)
         imp = float("nan")
         if letter in u:
@@ -132,6 +134,7 @@ def margin_of_defeat(profile: Profile, scenarios: list[LabScenario], decisions: 
     cause    the field on which the loser trailed the winner most (in utility);
     below_cost   the cut needed would have taken the offer under its cost: not winnable on price.
     Summary: share of losses by chance, within a 3% / 5% cut, median cut of the rest, top causes.
+    In the rows, `loser` and `winner` are offer keys (`scenario.offer_key`).
     """
     by_id = {sc.scenario_id: sc for sc in scenarios if not sc.twin_of}
     bp = coef[PRICE]
@@ -154,7 +157,8 @@ def margin_of_defeat(profile: Profile, scenarios: list[LabScenario], decisions: 
             cut = 0.0 if gap <= 0 else float(1 - np.exp(gap / bp))
             part = {c: coef.get(c, 0.0) * (x[d["choice"]][c] - x[o.letter].get(c, 0.0)) for c in x[d["choice"]] if c != NONE}
             cause = "chance" if gap <= 0 else field_of(max(part, key=part.get))
-            rows.append({"scenario_id": sc.scenario_id, "sample": d["sample"], "loser": o.seller, "winner": sc.offer(d["choice"]).seller,
+            rows.append({"scenario_id": sc.scenario_id, "sample": d["sample"], "loser": offer_key(o),
+                         "winner": offer_key(sc.offer(d["choice"])),
                          "gap": gap, "cut": cut, "cause": cause,
                          "below_cost": bool(profile.contribution(o.price_rel * (1 - cut), o.attrs) <= 0)})
     t = pd.DataFrame(rows)
@@ -194,7 +198,7 @@ def say_do(scenarios: list[LabScenario], decisions: list[dict], model: str, reps
         b, target = picks[t.twin_of], t.meta["target"]
         if any(v == target and not sw.get((t.twin_of, k)) for k, v in b.items()):
             continue                                       # chose T but stated no switch price: cannot be scored
-        new_price = next(o.price for o in t.offers if o.seller == target)
+        new_price = t.by_key(target).price
         rows.append({"step": t.meta["step"], "picked": float(np.mean([v == target for v in b.values()])),
                      "say": float(np.mean([v == target and sw[(t.twin_of, k)] >= new_price - 0.005 for k, v in b.items()])),
                      "do": float(np.mean([v == target for v in picks[t.scenario_id].values()]))})
@@ -230,7 +234,7 @@ def talk_vs_weight(profile: Profile, attention: pd.DataFrame, coef: dict, df: pd
     offers = df[df["alt"] != "NONE"]
     weight = {}
     for c, b in coef.items():
-        if c == NONE or c not in offers or c in estimate.PRESENTATION or c.endswith(estimate.REQ):
+        if c == NONE or c not in offers or c in estimate.PRESENTATION or c == estimate.OFF_POLICY or c.endswith(estimate.REQ):
             continue
         spread = float(offers[c].quantile(0.95) - offers[c].quantile(0.05)) or float(offers[c].max() - offers[c].min())
         weight[field_of(c)] = max(weight.get(field_of(c), 0.0), abs(b) * spread)
