@@ -10,5 +10,6 @@ for j in /data/jobs/*.json; do
     && { echo "job $(jq -r .job "$j") is running; update refused (it would change code under it)"; exit 1; }
 done
 git -C /opt/bearclaw/repo fetch -q origin
-git -C /opt/bearclaw/repo checkout -q --detach "origin/$BC_INFRA_REF"
+git -C /opt/bearclaw/repo checkout -q --detach "origin/$BC_INFRA_REF" 2>/dev/null \
+  || git -C /opt/bearclaw/repo checkout -q --detach "$BC_INFRA_REF"
 bash /opt/bearclaw/repo/bearclaw/infra/aws/bootstrap.sh

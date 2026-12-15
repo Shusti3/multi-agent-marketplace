@@ -39,11 +39,13 @@ Parameters:
   LabRef:
     Type: String
     Default: bearclaw/mvp
-    Description: Branch (or tag / commit) of the lab code to check out.
+    Description: >-
+      Branch, tag or full commit SHA of the lab code to check out. A SHA pins the run to exact code
+      (recommended for real runs); a branch follows its newest commit on every bc-update.
   InfraRef:
     Type: String
     Default: claude/project-thread-b6vg5l
-    Description: Branch that holds bearclaw/infra/aws (bootstrap, proxy, bc-* tools).
+    Description: Branch, tag or full commit SHA that holds bearclaw/infra/aws (bootstrap, proxy, bc-* tools).
   IdleStopMinutes:
     Type: Number
     Default: 90
@@ -265,7 +267,8 @@ Resources:
             rm -rf /opt/bearclaw/repo; sleep 30
           done
           if [ -d /opt/bearclaw/repo/.git ] \
-             && git -C /opt/bearclaw/repo checkout -q "origin/${InfraRef}"; then
+             && { git -C /opt/bearclaw/repo checkout -q --detach "origin/${InfraRef}" 2>/dev/null \
+                  || git -C /opt/bearclaw/repo checkout -q --detach "${InfraRef}"; }; then
             bash /opt/bearclaw/repo/bearclaw/infra/aws/bootstrap.sh && rc=0
           fi
           /opt/aws/bin/cfn-signal -e $rc --stack ${AWS::StackName} --resource Runner --region ${AWS::Region}

@@ -41,11 +41,16 @@ export UV_PYTHON_INSTALL_DIR=/opt/bearclaw/python UV_CACHE_DIR=/opt/bearclaw/uv-
 
 log "lab worktree at $BC_LAB_REF"
 git -C "$REPO" fetch -q origin
+# A ref may be a branch (origin/<branch>), a tag or a full commit SHA (pinned run).
+LAB_SHA="$(git -C "$REPO" rev-parse --verify -q "origin/$BC_LAB_REF^{commit}" \
+  || git -C "$REPO" rev-parse --verify -q "$BC_LAB_REF^{commit}")" \
+  || { echo "lab ref $BC_LAB_REF not found in $BC_REPO_URL" >&2; exit 1; }
 if [ ! -e "$LAB/.git" ]; then
-  git -C "$REPO" worktree add -q --detach "$LAB" "origin/$BC_LAB_REF"
+  git -C "$REPO" worktree add -q --detach "$LAB" "$LAB_SHA"
 else
-  git -C "$LAB" checkout -q --detach "origin/$BC_LAB_REF"
+  git -C "$LAB" checkout -q --detach "$LAB_SHA"
 fi
+log "lab at $LAB_SHA"
 MVP="$LAB/bearclaw/mvp"
 for d in runs cache; do
   if [ -d "$MVP/$d" ] && [ ! -L "$MVP/$d" ]; then cp -an "$MVP/$d/." "/data/$d/" && rm -rf "${MVP:?}/$d"; fi
