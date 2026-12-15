@@ -274,6 +274,18 @@ def test_expired_or_zero_arm_is_no_arm(env):
     assert h.fake.seen == []
 
 
+def test_oversized_body_is_refused_before_anything_leaves(env):
+    async def go():
+        arm(env)
+        async with Harness(env) as h:
+            big = an(messages=[{"role": "user", "content": "x" * (bp.MAX_BODY_BYTES + 10)}])
+            st, _ = await h.post("/anthropic/v1/messages", big)
+            return st, list(h.fake.seen), h.log()
+    st, seen, log = run(go())
+    assert st == 413 and seen == []
+    assert not log or all(r.get("status") != 200 for r in log)
+
+
 def test_model_not_on_allowlist_is_refused_even_when_armed(env):
     async def go():
         async with Harness(env) as h:

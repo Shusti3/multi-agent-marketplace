@@ -2,7 +2,8 @@
 # every request without an output cap or above max_output_tokens, and every reasoning setting not listed.
 # Nothing here is a secret.
 #
-# PRICES: deliberate UPPER BOUNDS until checked on https://aws.amazon.com/bedrock/pricing/ for us-east-1
+# PRICES: real Bedrock us-east-1 prices x1.1 (checked 2026-12-15) for the five Bedrock models; Gemini is a ceiling.
+# Earlier: deliberate UPPER BOUNDS until checked on https://aws.amazon.com/bedrock/pricing/ for us-east-1
 # (Anthropic first-party list price x1.5; others are round ceilings). An upper bound is the safe error:
 # the gate's ledger then over-counts and stops early; a low guess would let real spend pass the cap.
 # Replace with the real per-1M-token price and keep the "checked" date when you do.
@@ -22,8 +23,8 @@ models:
   #     tokens and stay under max_output_tokens, so the cap below is also the thinking cap.
   - id: us.anthropic.claude-sonnet-5-5
     route: anthropic
-    price_in: 3.0        # first-party $2 (2026-11 list) x1.5; checked: no
-    price_out: 15.0      # first-party $10 x1.5; checked: no
+    price_in: 2.5        # Bedrock us regional $2.20 (offer rate card) x1.1, rounded up; checked: 2026-12-15
+    price_out: 12.5      # Bedrock $11.00 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none, low]
     rpm: 20              # new accounts get 2-3 RPM until the quota increase lands; the gate paces below it
@@ -31,8 +32,8 @@ models:
 
   - id: us.anthropic.claude-haiku-5-5
     route: anthropic
-    price_in: 0.75       # first-party $0.10 (<=100K prompt; $0.50 above) -> ceiling of the high band x1.5
-    price_out: 3.75      # first-party $0.50 ($2.50 above 100K) x1.5; checked: no
+    price_in: 0.13       # Bedrock us regional $0.11 (<=100K prompt; the gate refuses bodies > 256 KB) x1.1; checked: 2026-12-15
+    price_out: 0.65      # Bedrock $0.55 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none, low]
     rpm: 20
@@ -41,8 +42,8 @@ models:
   # --- Bedrock, OpenAI wire format (ids to confirm with `bc-models gpt|qwen|deepseek`)
   - id: us.openai.gpt-6-sol
     route: openai
-    price_in: 5.0        # ceiling, not a quote; checked: no
-    price_out: 30.0      # ceiling, not a quote; checked: no
+    price_in: 2.5        # Bedrock us regional $2.20 (offer rate card, standard, short context) x1.1; checked: 2026-12-15
+    price_out: 12.5      # Bedrock $11.00 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 3000
     reasoning: [none, minimal, low]
     rpm: 20
@@ -50,8 +51,8 @@ models:
 
   - id: qwen.qwen3-next-80b-a3b
     route: openai
-    price_in: 1.0        # ceiling; checked: no
-    price_out: 4.0       # ceiling; checked: no
+    price_in: 0.16  # Bedrock us-east-1 $0.14 (AWS Pricing API, standard) x1.1, rounded up; checked: 2026-12-15
+    price_out: 1.35 # Bedrock $1.20 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none]
     rpm: 20
@@ -59,8 +60,8 @@ models:
 
   - id: deepseek.v3.2
     route: openai
-    price_in: 1.0        # ceiling; checked: no
-    price_out: 4.0       # ceiling; checked: no
+    price_in: 0.70  # Bedrock us-east-1 $0.62 (AWS Pricing API, standard) x1.1, rounded up; checked: 2026-12-15
+    price_out: 2.10 # Bedrock $1.85 x1.1, rounded up; checked: 2026-12-15
     max_output_tokens: 1200
     reasoning: [none]
     rpm: 20

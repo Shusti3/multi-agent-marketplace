@@ -65,6 +65,8 @@ GATE_KEY = web.AppKey("gate", object)
 PASS_BACK = ("retry-after", "x-amzn-requestid", "x-amzn-errortype", "content-type")
 ROUTES = ("openai", "anthropic", "gemini", "azure")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+MAX_BODY_BYTES = 256 * 1024  # a lab prompt is ~2-3 KB; this keeps every call far below the long-context
+                             # price tiers (100K+ tokens), so the allowlist prices stay true upper bounds
 BYTES_PER_TOKEN = 2.0      # input estimate from the UTF-8 body size: pessimistic for English (~4 bytes per
                            # token) and for Hebrew (2 bytes per letter, about 1 token per 2-3 letters)
 
@@ -479,7 +481,7 @@ def make_app(cfg: Config | None = None, allow: Allowlist | None = None) -> web.A
             raise SystemExit("BC_MODELS_FILE is not set: the gate does not start without an allowlist")
         allow = Allowlist.load(cfg.models_file)
     gate = Gate(cfg, allow)
-    app = web.Application(client_max_size=32 * 1024 * 1024)
+    app = web.Application(client_max_size=MAX_BODY_BYTES)
     app[GATE_KEY] = gate
     app.on_startup.append(gate.start)
     app.on_cleanup.append(gate.stop)
