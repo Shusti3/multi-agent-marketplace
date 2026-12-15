@@ -22,10 +22,10 @@
    base_url_env: BEDROCK_OPENAI_BASE_URL, api_key_env: BEDROCK_PROXY_KEY,
    price_in: 5.0, price_out: 30.0, concurrency: 8, rpm: null, reasoning: "low",
    max_tokens: 3000, extra: {new_tokens_param: true, reasoning_effort: low}}
-- {name: qwen, maker: alibaba, provider: openai, model: qwen.qwen3-235b-a22b-2507-v1:0,
+- {name: qwen, maker: alibaba, provider: openai, model: qwen.qwen3-next-80b-a3b,
    base_url_env: BEDROCK_OPENAI_BASE_URL, api_key_env: BEDROCK_PROXY_KEY,
    price_in: 1.0, price_out: 4.0, concurrency: 8, reasoning: "none", max_tokens: 800}
-- {name: deepseek, maker: deepseek, provider: openai, model: deepseek.v3-2,
+- {name: deepseek, maker: deepseek, provider: openai, model: deepseek.v3.2,
    base_url_env: BEDROCK_OPENAI_BASE_URL, api_key_env: BEDROCK_PROXY_KEY,
    price_in: 1.0, price_out: 4.0, concurrency: 8, reasoning: "none", max_tokens: 800}
 

@@ -7,6 +7,9 @@
 # the gate's ledger then over-counts and stops early; a low guess would let real spend pass the cap.
 # Replace with the real per-1M-token price and keep the "checked" date when you do.
 #
+# MODEL IDS: all five Bedrock ids checked 2026-12-15 in account 604925221284, us-east-1, with
+#   aws bedrock list-foundation-models / list-inference-profiles (Qwen3 235B text and deepseek.v3-2 do not exist there).
+#
 # CAPS: hard walls across all runs on the VM, kept in BC_SPEND_STATE (survives restarts).
 #   daily_usd 25 and total_usd 75 match the $25 / $75 budget alarms. Raise them only on purpose.
 region: us-east-1
@@ -45,7 +48,7 @@ models:
     rpm: 20
     concurrency: 4
 
-  - id: qwen.qwen3-235b-a22b-2507-v1:0
+  - id: qwen.qwen3-next-80b-a3b
     route: openai
     price_in: 1.0        # ceiling; checked: no
     price_out: 4.0       # ceiling; checked: no
@@ -54,7 +57,7 @@ models:
     rpm: 20
     concurrency: 4
 
-  - id: deepseek.v3-2
+  - id: deepseek.v3.2
     route: openai
     price_in: 1.0        # ceiling; checked: no
     price_out: 4.0       # ceiling; checked: no
