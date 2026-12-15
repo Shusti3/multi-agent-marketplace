@@ -322,6 +322,45 @@ def test_daily_and_total_caps_survive_a_restart(env):
     assert st == 403 and "total cap" in data["error"]["message"] and h.fake.seen == []
 
 
+def test_calls_in_flight_when_the_gate_dies_are_charged_at_next_start(env):
+    """The reservation is on disk before the call leaves; a crash cannot make a paid call free."""
+    (env / "spend.json").write_text(json.dumps({"total_usd": 1.0, "days": {}, "models": {}, "armed_spent": 0.0,
+                                                "armed_id": None, "inflight_usd": 0.25}))
+    led = bp.Ledger(env / "spend.json")
+    assert abs(led.state["total_usd"] - 1.25) < 1e-12 and led.day_usd() == 0.25
+    assert led.state["inflight_usd"] == 0 and led.state["unsettled_charged_usd"] == 0.25
+    assert json.loads((env / "spend.json").read_text())["inflight_usd"] == 0
+
+
+def test_reservation_is_written_before_the_call_and_cleared_after(env):
+    async def go():
+        async with Harness(env) as h:
+            h.fake.delay = 0.5
+            arm(env)
+            task = asyncio.create_task(h.post("/openai/v1/chat/completions", oa()))
+            await asyncio.sleep(0.25)
+            during = json.loads((env / "spend.json").read_text())["inflight_usd"]
+            await task
+            after = json.loads((env / "spend.json").read_text())["inflight_usd"]
+            return during, after
+    during, after = run(go())
+    assert during > 0 and after == 0
+
+
+def test_corrupt_spend_state_stops_the_gate(env):
+    (env / "spend.json").write_text("{broken")
+    with pytest.raises(ValueError):
+        bp.Ledger(env / "spend.json")
+
+
+def test_hebrew_input_is_not_underestimated():
+    rule = bp.ModelRule(id="m", route="openai", price_in=1.0, price_out=1.0, max_output_tokens=1)
+    text = "הצעה ג היא הטובה ביותר עבורי " * 100
+    raw = json.dumps({"messages": [{"role": "user", "content": text}]}, ensure_ascii=False).encode()
+    est_tokens = (rule.worst_usd(len(raw), 0)) * 1e6
+    assert est_tokens >= len(text) / 2          # at least 1 token per 2 Hebrew letters
+
+
 def test_new_arm_starts_its_own_counter(env):
     async def go():
         async with Harness(env) as h:

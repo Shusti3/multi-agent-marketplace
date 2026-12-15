@@ -65,7 +65,8 @@ GATE_KEY = web.AppKey("gate", object)
 PASS_BACK = ("retry-after", "x-amzn-requestid", "x-amzn-errortype", "content-type")
 ROUTES = ("openai", "anthropic", "gemini", "azure")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-CHARS_PER_TOKEN = 3.0      # input estimate for the reservation: deliberately pessimistic (real ~4)
+BYTES_PER_TOKEN = 2.0      # input estimate from the UTF-8 body size: pessimistic for English (~4 bytes per
+                           # token) and for Hebrew (2 bytes per letter, about 1 token per 2-3 letters)
 
 
 class GateError(Exception):
@@ -85,8 +86,8 @@ class ModelRule:
     rpm: float = 30.0
     concurrency: int = 8
 
-    def worst_usd(self, input_chars: int, out_tokens: int) -> float:
-        return input_chars / CHARS_PER_TOKEN / 1e6 * self.price_in + out_tokens / 1e6 * self.price_out
+    def worst_usd(self, input_bytes: int, out_tokens: int) -> float:
+        return input_bytes / BYTES_PER_TOKEN / 1e6 * self.price_in + out_tokens / 1e6 * self.price_out
 
     def usd(self, tokens_in: int, tokens_out: int) -> float:
         return tokens_in / 1e6 * self.price_in + tokens_out / 1e6 * self.price_out
@@ -132,14 +133,26 @@ class Allowlist:
 
 
 class Ledger:
-    """Spend kept on disk (survives restarts): per UTC day, per model, total, and since arming."""
+    """Spend kept on disk (survives restarts): per UTC day, per model, total, and since arming.
+
+    The worst case of calls in flight is on disk too (`inflight_usd`). If the gate dies with calls in
+    flight, their answers never reach the ledger; at the next start that reserved amount is charged
+    as spent (fail-closed: the provider may have billed them). A corrupt state file stops the gate.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.state: dict = {"total_usd": 0.0, "days": {}, "models": {}, "armed_spent": 0.0, "armed_id": None}
+        self.state: dict = {"total_usd": 0.0, "days": {}, "models": {}, "armed_spent": 0.0, "armed_id": None,
+                            "inflight_usd": 0.0, "unsettled_charged_usd": 0.0}
         if path.exists():
             self.state.update(json.loads(path.read_text()))
         self.reserved = 0.0
+        lost = float(self.state.get("inflight_usd") or 0.0)
+        if lost > 0:
+            self.add("(unsettled after restart)", lost, 0, 0)
+            self.state["unsettled_charged_usd"] = float(self.state.get("unsettled_charged_usd") or 0.0) + lost
+        self.state["inflight_usd"] = 0.0
+        self.save()
 
     @staticmethod
     def today() -> str:
@@ -331,12 +344,18 @@ class Gate:
                     raise GateError(403, "spend_cap", f"{name} reached: spent {spent:.4f} + in flight {pending:.4f} "
                                                       f"> {cap:.2f} USD")
             led.reserved += worst
+            led.state["inflight_usd"] = led.reserved
+            led.save()                                   # on disk before the call leaves the VM
 
     async def settle(self, worst: float, model: str, usd: float, ti: int, to: int) -> None:
         async with self._money:
-            self.ledger.reserved = max(0.0, self.ledger.reserved - worst)
+            led = self.ledger
+            led.reserved = max(0.0, led.reserved - worst)
+            led.state["inflight_usd"] = led.reserved
             if usd > 0 or ti or to:
-                self.ledger.add(model, usd, ti, to)
+                led.add(model, usd, ti, to)
+            else:
+                led.save()
 
     # ---------- transport ----------
     async def _signed_headers(self, url: str, payload: bytes, extra: dict) -> dict:
