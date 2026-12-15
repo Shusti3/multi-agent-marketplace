@@ -208,6 +208,7 @@ Resources:
     Properties:
       LaunchTemplateData:
         MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1, HttpEndpoint: enabled}
+        CreditSpecification: {CpuCredits: standard}   # t3 "unlimited" bills extra CPU credits; standard never does
         BlockDeviceMappings:
           - DeviceName: /dev/xvda
             Ebs: {VolumeSize: !Ref VolumeGiB, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
