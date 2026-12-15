@@ -7,10 +7,40 @@ import argparse
 from . import ledger, report
 from .run import run_config
 
+EXIT_BUDGET = 3          # exit code of `run` when the run budget stopped the run before every decision was made
+
 
 def cmd_run(a: argparse.Namespace) -> None:
+    """Run a lab config and print its report. `--dry` makes no call: it prints how many scenarios
+    the config builds, how many calls it can make at most and an estimate of its input tokens.
+    A run that its budget stopped (config block `budget`) prints what was done and exits with
+    code 3; its report is not built, because part of the decisions never ran."""
+    import json
+    from pathlib import Path
+
+    import yaml
+    if getattr(a, "dry", False):
+        from .run import dry_run
+        d = dry_run(yaml.safe_load(Path(a.config).read_text()))
+        turns = f"max_turns {d['max_turns']}" if d["max_turns"] is not None else "no turn budget: the legacy 3 calls"
+        print(f"dry run of {d['run']} (profile {d['profile']}): no call was made\n"
+              f"scenarios: {d['scenarios']}\n"
+              f"calls at most: {d['calls_at_most']}   ({d['decisions']} decisions, {turns}; a probe decision is 1 call)\n"
+              f"input tokens, estimate: {d['input_tokens']}   (characters / 4 of the opening prompt of every decision; "
+              "later calls of a dialogue send the conversation again)")
+        if d["budget"]:
+            print(f"budget of the config: {d['budget']}")
+        return
     run_dir = run_config(a.config)
     print(f"run folder: {run_dir}\n")
+    manifest = json.loads((Path(run_dir) / "manifest.json").read_text())
+    if manifest.get("stopped") == "budget":
+        b = manifest.get("budget") or {}
+        print(f"STOPPED BY THE RUN BUDGET: {b.get('stopped')}. {b.get('calls')} calls were made (${b.get('usd')}), "
+              f"{manifest.get('errors')} of {manifest.get('n_decisions')} decisions did not run and carry a `budget` error.\n"
+              f"decisions.jsonl holds every row. Raise the budget and run again (calls already paid for come from the cache), "
+              f"or build a report of what there is: python -m bcmvp.lab report {run_dir}")
+        raise SystemExit(EXIT_BUDGET)
     cmd_report(argparse.Namespace(run_dir=str(run_dir), reps=a.reps, ledger=a.ledger))
 
 
@@ -160,6 +190,9 @@ def main() -> None:
         r.add_argument(arg)
         r.add_argument("--reps", type=int, default=200, help="bootstrap repetitions")
         r.add_argument("--ledger", action="store_true", help="append to the ledger even for a scripted run")
+        if name == "run":
+            r.add_argument("--dry", action="store_true", help="make no call: print scenarios, calls at most and an "
+                                                              "input-token estimate")
         r.set_defaults(fn=fn)
     sub.add_parser("ledger", help="print the cumulative run ledger").set_defaults(fn=cmd_ledger)
     sub.add_parser("selfcheck", help="run every estimator on scripted data with a known answer").set_defaults(fn=cmd_selfcheck)

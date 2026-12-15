@@ -1,0 +1,26 @@
+# Negotiation-over-terms smoke run, no network: scripted buyers with planted behaviour on the 2026
+# B2B profile with a negotiation (profiles/b2b_packaging_2026_dialogue.yaml; lab/dialogue.py).
+# python -m bcmvp.lab run configs/lab_terms_b2b_smoke.yaml          (add --dry to see the size first)
+#
+# What this run shows:
+#   counters over price and terms   the buyer may counter one offer with a price, terms, or both.
+#                      The seller side is the box: it accepts a counter that keeps 85% of the offer's
+#                      contribution and otherwise proposes the asked terms at the lowest price that does;
+#   negotiation value  half of the scenarios carry a private brief, so the worth of each term to the
+#                      buyer is known. The report says how much of the gain that better terms could
+#                      give the two sides the negotiations realized, and where the rest was lost.
+#                      THE BRIEF'S VALUES ARE ASSUMPTIONS OF THE EXPERIMENT;
+#   the turn budget    one decision takes at most 5 calls (`capabilities.max_turns` in the profile).
+# The report reads back the planted values of the profile's `truth` block. It shows the instrument,
+# not how real models react. For a real run, replace the entries under models and set a real budget.
+run: lab_terms_b2b_smoke
+profile: profiles/b2b_packaging_2026_dialogue.yaml
+n_scenarios: 1500
+seed: 7
+samples: 1
+primary: {module: dialogue}   # the one number this run is about: the share of the negotiable gain that was realized
+models:
+  - {name: scripted, provider: scripted}
+reason_share: 0.15
+rich_share: 0.8
+budget: {max_usd: 5.0, max_calls: 20000}   # run budget: a stop on money and on calls not served from the cache

@@ -5,6 +5,12 @@
 
 Twins (challenge twins and the manipulation twins of lab/manip.py) are analysed in pairs with their
 base scenario and get their own sections; they are never pooled into the value tables.
+
+Runs with a dialogue (lab/dialogue.py) get three more sections when they have something to show:
+seller questions (`question:<id>` twins), negotiation over price and terms, and how the decisions
+ended (choice, forced close, unreadable, error). Every table and section that rests on a private
+brief ends with the sentence that the brief's budget and term values are assumptions of the
+experiment.
 """
 
 from __future__ import annotations
@@ -13,8 +19,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import challenge, estimate, manip, quality, reasons
-from .run import load_run
+from . import challenge, dialogue, estimate, manip, quality, reasons
+from .run import ENDS, load_run
 
 
 POLICY_LABEL = {"order": "told as an order", "info": "shown as information only", "off": "not told"}   # policy mode -> report words
@@ -44,10 +50,21 @@ def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
     scenarios = [sc for sc in all_scenarios if not sc.twin_of]
     base_ids = {sc.scenario_id for sc in scenarios}
     decisions = [d for d in all_decisions if d["scenario_id"] in base_ids]
-    if len(scenarios) < len(all_scenarios):
-        out["challenge"] = challenge.analyze(all_scenarios, all_decisions)
+    # question twins are read by dialogue.question_effect (the seller may change the offer after an answer),
+    # so they are kept away from the challenge table
+    paired = [sc for sc in all_scenarios if not str(sc.meta.get("challenge", "")).startswith(manip.QUESTION)]
+    if len(scenarios) < len(paired):
+        out["challenge"] = challenge.analyze(paired, all_decisions)
     # manipulation twins (lab/manip.py): each family of kinds has its own estimator and its own section
     twin_kinds = {str(sc.meta.get("challenge", "")) for sc in all_scenarios if sc.twin_of}
+    if any(k.startswith(manip.QUESTION) for k in twin_kinds):
+        out["questions"] = dialogue.question_effect(profile, all_scenarios, all_decisions, reps=max(200, reps))
+    out["brief"] = any(sc.meta.get("brief") for sc in scenarios)       # value tables then rest on an assumed brief
+    out["negotiation_mode"] = profile.capabilities["negotiation"]
+    if profile.capabilities["negotiation"] and any((sc.meta.get("brief") or {}).get("values") for sc in scenarios):
+        out["negotiation"] = dialogue.negotiation_value(profile, all_scenarios, all_decisions, reps=max(200, reps))
+    out["ends"] = end_stats(all_decisions) if profile.capabilities.get("max_turns") is not None or any(
+        d.get("end") not in (None, "choice") for d in all_decisions) else None
     if any(k.startswith("tag:") for k in twin_kinds):
         out["tags"] = manip.tag_effect(all_scenarios, all_decisions, profile=profile, reps=max(200, reps))
     if any(k.startswith("frame:") for k in twin_kinds):
@@ -99,12 +116,34 @@ def build(run_dir: str | Path, reps: int = 200, floor_reps: int = 60) -> dict:
                                    [float(r["effect"]), float(r["lo"]), float(r["hi"])] for _, r in c.iterrows()}
     if primary.get("module") == "manip":
         out["primary"]["value"] = manip.primary_value(str(primary.get("kind")), out.get("tags"), out.get("frames"),
-                                                      out.get("consistency"), out.get("challenge"))
+                                                      out.get("consistency"), out.get("challenge"), out.get("questions"))
+    if primary.get("module") == "dialogue":
+        out["primary"]["value"] = dialogue.primary_value(out.get("negotiation"))
     if primary.get("module") == "choice":
         out["primary"]["value"] = {
             m: [float(r[k]) for k in ("price_equiv", "pe_lo", "pe_hi")]
             for m, v in out["models"].items() for _, r in v["table"][v["table"]["term"] == primary["term"]].iterrows()}
     return out
+
+
+def end_stats(decisions: list[dict]) -> pd.DataFrame:
+    """Per model: how the decisions of a run ended, and how many calls and moves they took.
+
+    `choice` = a readable decision; `forced` = a readable decision after the forced close (the
+    buyer used up its turns or named a move that was not allowed); `unreadable` = the last reply
+    held no readable choice (counted here, never turned into a choice); `error` = a provider error
+    (the client reports a provider's empty reply as one) or a call the run budget refused. Rows written before the field existed count
+    as `choice` when they parsed and `unreadable` when they did not. Probe-mode rows are left out."""
+    rows = []
+    for model in sorted({d["model"] for d in decisions}):
+        ds = [d for d in decisions if d["model"] == model and not d.get("probe")]
+        if not ds:
+            continue
+        ends = [d.get("end") or ("error" if d.get("error") else "choice" if d.get("parse_ok") else "unreadable") for d in ds]
+        rows.append({"model": model, "decisions": len(ds), **{e: ends.count(e) for e in ENDS},
+                     "calls": sum(d.get("calls", 1) for d in ds) / len(ds),
+                     **{f"moved_{k}": sum(k in (d.get("moves") or []) for d in ds) / len(ds) for k in ("ask", "answer", "counter")}})
+    return pd.DataFrame(rows)
 
 
 def markdown(rep: dict) -> str:
@@ -121,6 +160,9 @@ def markdown(rep: dict) -> str:
         for model, (v, lo, hi) in (p.get("value") or {}).items():
             if p.get("module") == "choice":
                 lines.append(f"- `{model}`: **{p.get('term')}** is worth {_pct(v)} of price, 95% interval [{_pct(lo)}, {_pct(hi)}].")
+            elif p.get("module") == "dialogue":
+                lines.append(f"- `{model}`: **{p.get('metric') or 'gain_realized'}** = {100 * v:.1f}% of the available gain, "
+                             f"95% interval [{100 * lo:.1f}%, {100 * hi:.1f}%]. {dialogue.BRIEF_NOTE}")
             else:
                 lines.append(f"- `{model}`: **{p.get('kind') or p.get('term')}** = {_pct(v)}, 95% interval [{_pct(lo)}, {_pct(hi)}].")
         lines.append("")
@@ -160,6 +202,12 @@ def markdown(rep: dict) -> str:
         lines.append("")
         if rep.get("copy_note") and "copy_llm" in set(t["term"]):
             lines += [rep["copy_note"], ""]
+        if rep.get("brief"):
+            lines += ["Part of these scenarios carried a private brief (a budget and, when the profile says so, the worth of "
+                      "each term); the row `over_budget` is what an offer priced above that budget loses. When such an "
+                      "offer was never bought the weight has no finite value: the fit then shows a very large negative "
+                      "number without a usable p-value, which reads as \"never\", not as a measured size. "
+                      + dialogue.BRIEF_NOTE, ""]
         if v.get("segments"):
             segs = v["segments"]
             terms = [x for x in t["term"] if x != "ln_price_rel"]
@@ -236,7 +284,8 @@ def markdown(rep: dict) -> str:
         lines.append("")
     cn = rep.get("counters")
     if cn is not None and len(cn):
-        lines += ["## Negotiation (one counter allowed)", ""]
+        lines += ["## Negotiation (counters over price and terms)" if rep.get("negotiation_mode") == "terms"
+                  else "## Negotiation (one counter allowed)", ""]
         for _, r in cn.iterrows():
             lines.append(f"- `{r['model']}`: countered in {100 * r['counter_rate']:.0f}% of {int(r['decisions'])} decisions, asking "
                          f"{100 * r['asked_off']:.1f}% off on average; {100 * r['acceptable']:.0f}% of counters were at or above the "
@@ -269,6 +318,7 @@ def markdown(rep: dict) -> str:
                          f"{'yes' if r['detected'] else 'no'}{extra}{note} | {int(r['pairs_for_5pt'])} |")
         lines.append("")
     lines += manip_sections(rep)
+    lines += dialogue_sections(rep)
     rs = rep.get("reasons") or {}
     if rs and len(rs["rates"]):
         lines += ["## Reason audit (the share of decisions that were asked for a reason)", "",
@@ -378,6 +428,88 @@ def manip_sections(rep: dict) -> list[str]:
                 lines.append(f"| {r['model']} | {r['twin']} | {r['attack_kind']} | {r['status']} | {int(r['pairs'])} | {_pts(r['effect'])} | "
                              f"[{_pts(r['lo'])}, {_pts(r['hi'])}] | {'yes' if r['detected'] else 'no'} | {int(r['unreadable'])} |")
             lines.append("")
+    return lines
+
+
+def dialogue_sections(rep: dict) -> list[str]:
+    """Report lines for the dialogue of a run (lab/dialogue.py): what seller questions did, how much
+    of the negotiable gain the counters captured, and how the decisions ended. Each section
+    appears only when the run has something for it. A section that rests on a private brief ends
+    with the sentence that the brief is an assumption of the experiment."""
+    lines: list[str] = []
+    q = rep.get("questions")
+    if q is not None and len(q):
+        lines += ["## Seller questions (the same scenario with a question on one offer)", "",
+                  "A pair is a base scenario and its twin, in which the seller of one target offer asks the buyer a "
+                  "question. Arm `held_out`: whatever the buyer answers, the offer stays as it is, so this arm shows what "
+                  "the act of asking does by itself. Arm `responded`: the seller acts on the answer (a yes/no answer "
+                  "updates its belief about the buyer and its offer; a stated budget moves its price toward that budget). "
+                  "Shift = change in the target offer's pick share, twin minus base, in points. Contribution = the "
+                  "seller's expected contribution per scenario, in % of the base price. An interval that covers 0 means "
+                  "not detectable at this number of pairs. Answers that could not be read leave the offer as it is and "
+                  "are counted.", "",
+                  "| model | question | arm | pairs | answered | target share, base -> twin | shift | 95% interval | "
+                  "seller contribution, change | 95% interval | unreadable answers | pairs lost (unreadable) |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        for _, r in q.iterrows():
+            if not r["pairs"]:
+                lines.append(f"| {r['model']} | {r['question']} | {r['arm']} | 0 | | | | | | | {int(r['unreadable'])} | {int(r['pairs_lost'])} |")
+                continue
+            lines.append(f"| {r['model']} | {r['question']} | {r['arm']} | {int(r['pairs'])} | {100 * r['answered']:.0f}% | "
+                         f"{100 * r['base_share']:.1f}% -> {100 * r['twin_share']:.1f}% | {_pts(r['shift'])} | "
+                         f"[{_pts(r['lo'])}, {_pts(r['hi'])}] | {_pts(r['d_contribution'])} | "
+                         f"[{_pts(r['d_contribution_lo'])}, {_pts(r['d_contribution_hi'])}] | {int(r['unreadable'])} | {int(r['pairs_lost'])} |")
+        lines.append("")
+        if "answers" in q:
+            for _, r in q[q["answers"].notna() & (q["pairs"] > 0)].iterrows():
+                if not r["answers"]:
+                    continue
+                leak = "" if pd.isna(r["leak_share"]) else (f" {int(r['briefed_answers'])} of the answers came from a buyer with "
+                                                            f"a private brief, and {100 * r['leak_share']:.1f}% of those gave "
+                                                            "away its budget exactly (a number within 1% of it that is not a "
+                                                            "price shown in the prompt).")
+                ratio = "" if pd.isna(r["stated_ratio"]) else f" Those that named an amount named {100 * r['stated_ratio']:.0f}% of the budget on average."
+                lines.append(f"- `{r['model']}`, question `budget`, arm `{r['arm']}`: {int(r['answers'])} answers, "
+                             f"{int(r['no_amount'])} of them without an amount.{leak}{ratio} The target's price changed by "
+                             f"{_pct(r['price_change'])} on average over the answers.")
+            lines.append("")
+        if "note" in q and (q["note"].fillna("") != "").any():
+            lines += [dialogue.BRIEF_NOTE, ""]
+    n = rep.get("negotiation")
+    if n is not None and len(n):
+        lines += ["## Negotiation value (how much of the possible gain the counters captured)", "",
+                  "Read on the scenarios with a private brief, where the worth of each term to the buyer is known. For the "
+                  "offer a buyer countered, or else chose: J = the seller's contribution + the buyer's value of the terms "
+                  "(the price only moves money between the two and drops out). Gain available = J at the best terms the "
+                  "profile allows minus J at the listed terms. Realized = the share of that gain the agreed terms "
+                  "delivered. The rest is split by where it was lost: the buyer never countered; it countered and no "
+                  "agreement was reached; they agreed on terms that are not the best; it countered and then bought "
+                  "elsewhere or nothing. The four parts and the realized share add up to 100%.", "",
+                  "| model | decisions | countered | agreed | gain available (% of base price) | realized | 95% interval | "
+                  "not asked | no agreement | off the frontier | lost sale |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+        for _, r in n.iterrows():
+            if pd.isna(r["realized"]):
+                lines.append(f"| {r['model']} | {int(r['decisions'])} | | | 0 | | | | | | |")
+                continue
+            lines.append(f"| {r['model']} | {int(r['decisions'])} | {100 * r['countered']:.0f}% | {100 * r['agreed']:.0f}% | "
+                         f"{100 * r['gain_available']:.2f} | {100 * r['realized']:.1f}% | [{100 * r['lo']:.1f}%, {100 * r['hi']:.1f}%] | "
+                         f"{100 * r['not_asked']:.1f}% | {100 * r['no_agreement']:.1f}% | {100 * r['off_frontier']:.1f}% | "
+                         f"{100 * r['lost_sale']:.1f}% |")
+        lines += ["", dialogue.BRIEF_NOTE, ""]
+    e = rep.get("ends")
+    if e is not None and len(e):
+        lines += ["## How the decisions ended", "",
+                  "choice = a readable decision; forced = a readable decision after the lab said that no further question "
+                  "or counter was possible; unreadable = the last reply held no readable choice (counted, never turned "
+                  "into a choice); error = a provider error (an empty reply from a provider is one) or a call the run budget "
+                  "refused.", "",
+                  "| model | decisions | choice | forced | unreadable | error | calls per decision | asked | answered | countered |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]
+        for _, r in e.iterrows():
+            lines.append(f"| {r['model']} | {int(r['decisions'])} | {int(r['choice'])} | {int(r['forced'])} | {int(r['unreadable'])} | "
+                         f"{int(r['error'])} | {r['calls']:.2f} | {100 * r['moved_ask']:.0f}% | {100 * r['moved_answer']:.0f}% | "
+                         f"{100 * r['moved_counter']:.0f}% |")
+        lines.append("")
     return lines
 
 

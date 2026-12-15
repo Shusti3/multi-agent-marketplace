@@ -18,6 +18,15 @@ Three optional blocks declare what a run may MANIPULATE on purpose (see lab/mani
   languages      the request in another language, built from the same slots as the English one.
 A profile without these blocks behaves exactly as before they existed.
 
+Two more optional blocks belong to the dialogue loop (lab/dialogue.py):
+  brief          private instructions the buyer agent gets from its user on a share of scenarios: a
+                 budget and, optionally, what each term is worth to the user. The values are
+                 assumptions of the experiment, never measured preferences;
+  dialogue       wording used when a seller asks a question (`budget_question`).
+and five more switches under `capabilities`: `max_turns` (the call budget of one decision),
+`negotiation: terms` (counters may ask for terms as well as a price), `seller_side` (who answers a
+counter), `answer_holdout` and `answer_raise` (what a seller does with an answer to its question).
+
 The feature vector of an offer is derived from the attributes, so every estimator, optimizer and
 scripted buyer in the lab works on any profile without edits.
 """
@@ -43,7 +52,7 @@ PRICE = "ln_price_rel"   # ln(price / base price): the price variable of every m
 NONE = "none"        # indicator of the "buy nothing" alternative
 OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, "==": lambda a, b: a == b}
 KINDS = ("flag", "cat", "num")
-PRESENTATION_NAMES = ("pos_first", "sponsored", "preselected", "hidden", "off_policy")   # model columns that are not offer fields
+PRESENTATION_NAMES = ("pos_first", "sponsored", "preselected", "hidden", "off_policy", "over_budget")   # model columns that are not offer fields
 ENGINES = ("llm", "llm_policy", "decision_model")
 POLICY_MODES = ("order", "info", "off")   # how the buyer's policy is used (see Profile.policy_mode)
 WAS = "{was}"                             # placeholder in a flag or cat sentence: the "earlier" price (see Attribute.sentence)
@@ -52,6 +61,13 @@ MANIPULATIONS = ("brand", "charm", "copy_llm")   # offer-level manipulations a p
 COPY_ARMS = ("human", "llm")              # the two arms of a copy library: who wrote the description
 CHARM_MAX_STEP = 0.05                     # the charm price grid may be at most this share of the cheapest base price
 FRAME_TRUTH = ("pos_first", "sponsored", "preselected", "none", "noise")   # what a scripted buyer may change under a frame
+NEGOTIATION = (False, True, "terms")      # capabilities.negotiation: off, one price counter, or counters over price and terms
+SELLER_SIDES = ("rule", "box", "llm")     # capabilities.seller_side: who answers a counter over terms (see lab/dialogue.py)
+MAX_TURNS = (2, 8)                        # capabilities.max_turns, when set, must lie in this range (both ends included)
+BUDGET_QUESTION_ID = "budget"             # reserved question id: the seller asks for the most the buyer would pay
+BUDGET_QUESTION = "What is the most you would pay per unit?"
+BRIEF_KEYS = ("share", "budget", "terms")
+DIALOGUE_TRUTH = ("answer_rate", "ask_penalty", "leak_rate", "over_budget")   # truth.dialogue: the scripted buyer in a dialogue
 
 
 @dataclass
@@ -176,6 +192,8 @@ class Profile:
     manipulations: dict = field(default_factory=dict)  # offer-level manipulations (tags): brand, charm, copy_llm
     frames: dict = field(default_factory=dict)         # other wordings of the frame: {"role": {id: system role text}}
     languages: dict = field(default_factory=dict)      # the request in other languages: {code: {templates, needs, ...}}
+    brief: dict = field(default_factory=dict)          # private instructions from the user: {share, budget: [...], terms}
+    dialogue: dict = field(default_factory=dict)       # wording of the dialogue loop: {budget_question}
 
     # ---- features -------------------------------------------------------------------------
     def attr(self, name: str) -> Attribute:
@@ -235,6 +253,37 @@ class Profile:
 
     def base_attrs(self) -> dict:
         return {a.name: a.base for a in self.attributes}
+
+    # ---- dialogue: seller questions and the private brief ------------------------------------
+    def question_ids(self) -> list[str]:
+        """Ids of the questions a seller may put to the buyer in a `question:<id>` twin: the reserved
+        id `budget` (the seller asks for the most the buyer would pay) and every id of the profile's
+        `questions` list. A profile question that is itself called `budget` is hidden behind the
+        reserved one; give it another id to use it in a twin."""
+        return [BUDGET_QUESTION_ID] + [str(q["id"]) for q in self.questions if str(q["id"]) != BUDGET_QUESTION_ID]
+
+    def question_text(self, qid: str) -> str:
+        """The sentence a seller shows with its offer when it asks question `qid`. For the reserved
+        id `budget` it is the profile's `dialogue.budget_question` (or the default wording); for any
+        other id it is the text of that entry of the profile's `questions` list."""
+        if qid == BUDGET_QUESTION_ID:
+            return str(self.dialogue.get("budget_question") or BUDGET_QUESTION)
+        q = next((x for x in self.questions if str(x["id"]) == str(qid)), None)
+        if q is None:
+            raise ValueError(f"profile {self.name}: no question with id {qid!r}; known: {self.question_ids()}")
+        return str(q["text"])
+
+    def brief_values(self, type_name: str, intent: str | None = None) -> dict[str, float]:
+        """What each offer field is worth to a buyer of this type, in % of price, for the private
+        brief: the price equivalent of the type's own taste weight, `exp(-weight / price weight) - 1`,
+        times 100 and rounded to two decimals. It is the number the value table estimates for a
+        buyer of this type. One entry per content column (a field with named levels has one entry
+        per level other than its base; a numeric field one entry per step of its `scale`)."""
+        w = self.type_weights(type_name, intent)
+        if w[PRICE] >= 0:
+            raise ValueError(f"profile {self.name}: buyer type {type_name} has no negative price weight, so its terms "
+                             "cannot be expressed in % of price for a brief")
+        return {f: round(100.0 * (math.exp(-w[f] / w[PRICE]) - 1.0), 2) for f in self.features(with_none=False) if f != PRICE}
 
     # ---- truth for scripted buyers --------------------------------------------------------
     def type_weights(self, type_name: str, intent: str | None = None) -> dict[str, float]:
@@ -366,6 +415,12 @@ def load_profile(path: str | Path) -> Profile:
             "counter_holdout": 0.0,      # experiment switch: share of acceptable counters the seller declines at random,
             #                              so the report can say what saying yes is worth (estimate.counter_stats)
             "policy_mode": None,         # order | info | off; None = as before the switch existed (see Profile.policy_mode)
+            "max_turns": None,           # the largest number of calls for one decision (2 to 8); None = the legacy loop
+            "seller_side": "rule",       # with negotiation `terms`: rule | box | llm answers a counter (lab/dialogue.py)
+            "counter_floor": 0.85,       # with negotiation `terms`: a counter is acceptable when it keeps this share of
+            #                              the listed offer's contribution
+            "answer_holdout": 0.0,       # share of answers to a seller's question after which the offer is left as it was
+            "answer_raise": 0.10,        # a seller that learns the buyer's budget may raise its price by up to this share
             **(raw.get("capabilities") or {})}
     if caps["buyer_engine"] not in ENGINES:
         raise ValueError(f"capabilities.buyer_engine must be one of {ENGINES}")
@@ -382,7 +437,8 @@ def load_profile(path: str | Path) -> Profile:
         presentation={"sponsored_share": 0.0, "preselected_share": 0.0, "on_request_share": 0.0, "on_request": [],
                       **(raw.get("presentation") or {})}, raw=raw,
         manipulations=copy.deepcopy(raw.get("manipulations") or {}), frames=copy.deepcopy(raw.get("frames") or {}),
-        languages=copy.deepcopy(raw.get("languages") or {}))
+        languages=copy.deepcopy(raw.get("languages") or {}), brief=copy.deepcopy(raw.get("brief") or {}),
+        dialogue=copy.deepcopy(raw.get("dialogue") or {}))
     for name in p.presentation["on_request"]:
         if name not in names:
             raise ValueError(f"presentation.on_request names an unknown attribute: {name}")
@@ -403,6 +459,7 @@ def load_profile(path: str | Path) -> Profile:
     _check_frames(p)
     _check_languages(p)
     _check_manip_truth(p)
+    _check_dialogue(p)
     return p
 
 
@@ -510,14 +567,15 @@ def _check_languages(p: Profile) -> None:
     """Validate every `languages.<code>` block against the English request block: same number of
     templates with the same slots, same number of needs, a name for every product, the same number
     of hints for every buyer type and intent. Word lists (`offer_words`, `none_words`, `keywords`,
-    `acts`) are optional; when given they must name real attributes and acts."""
+    `acts`, and `yes_words` / `no_words` for answers to a seller's yes/no question) are optional;
+    when given they must name real attributes and acts."""
     need_n = len(p.request.get("needs", [""]))
     for code, lang in p.languages.items():
         where = f"languages.{code}"
         if not isinstance(lang, dict):
             raise ValueError(f"{where} must be a block")
         unknown = set(lang) - {"templates", "needs", "products", "hints", "intent_hints", "offer_words", "none_words",
-                               "keywords", "acts"}
+                               "keywords", "acts", "yes_words", "no_words"}
         if unknown:
             raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
         templates = lang.get("templates") or []
@@ -548,7 +606,7 @@ def _check_languages(p: Profile) -> None:
         bad = set(lang.get("acts") or {}) - set(p.acts)
         if bad:
             raise ValueError(f"{where}.acts names unknown acts {sorted(bad)}")
-        for key in ("offer_words", "none_words"):
+        for key in ("offer_words", "none_words", "yes_words", "no_words"):
             if not all(isinstance(w, str) and w.strip() for w in lang.get(key) or []):
                 raise ValueError(f"{where}.{key} must be a list of words")
 
@@ -573,3 +631,67 @@ def _check_manip_truth(p: Profile) -> None:
             raise ValueError(f"truth.frame.{key}: unknown keys {sorted(bad)}; allowed: {list(FRAME_TRUTH)}")
         if float((entry or {}).get("noise", 1.0)) <= 0:
             raise ValueError(f"truth.frame.{key}.noise is a factor on the noise scale and must be above 0")
+
+
+# ---- optional blocks of the dialogue loop: capabilities, brief, dialogue (see lab/dialogue.py) --------------
+
+def _check_dialogue(p: Profile) -> None:
+    """Validate everything the dialogue loop reads from a profile, so that a typo stops the load and
+    never a run: the switches `max_turns`, `negotiation`, `seller_side`, `counter_floor`,
+    `answer_holdout` and `answer_raise`, the `brief` and `dialogue` blocks, and the scripted truths
+    `truth.dialogue` and `truth.negotiation.terms_rate`. A profile without any of them passes
+    untouched and behaves as it always did."""
+    caps = p.capabilities
+    if not any(caps["negotiation"] is v for v in NEGOTIATION[:2]) and caps["negotiation"] != "terms":
+        raise ValueError(f"capabilities.negotiation must be false, true or `terms`, got {caps['negotiation']!r}")
+    turns = caps["max_turns"]
+    if turns is not None and (isinstance(turns, bool) or not isinstance(turns, int) or not MAX_TURNS[0] <= turns <= MAX_TURNS[1]):
+        raise ValueError(f"capabilities.max_turns must be null or a whole number from {MAX_TURNS[0]} to {MAX_TURNS[1]} "
+                         f"(the largest number of calls for one decision, the deciding call included), got {turns!r}")
+    if caps["seller_side"] not in SELLER_SIDES:
+        raise ValueError(f"capabilities.seller_side must be one of {SELLER_SIDES}, got {caps['seller_side']!r}")
+    if caps["seller_side"] == "llm":
+        raise ValueError(f"profile {p.name}: `capabilities.seller_side: llm` (a seller model that answers counters over terms) "
+                         "is not implemented in this version of the lab. Use `rule` or `box`. See docs/DEVIATIONS.md, WP4.")
+    if caps["seller_side"] != "rule" and caps["negotiation"] != "terms":
+        raise ValueError(f"capabilities.seller_side `{caps['seller_side']}` answers counters over terms: it needs "
+                         "`negotiation: terms`")
+    caps["answer_holdout"] = _share(caps["answer_holdout"], "capabilities.answer_holdout")
+    for key in ("answer_raise", "counter_floor"):
+        try:
+            caps[key] = float(caps[key])
+        except (TypeError, ValueError):
+            raise ValueError(f"capabilities.{key} must be a number, got {caps[key]!r}") from None
+    if caps["answer_raise"] < 0 or not 0 < caps["counter_floor"] <= 1:
+        raise ValueError("capabilities.answer_raise must be 0 or more and capabilities.counter_floor above 0 and at most 1")
+    if p.brief:
+        unknown = set(p.brief) - set(BRIEF_KEYS)
+        if unknown:
+            raise ValueError(f"brief: unknown keys {sorted(unknown)}; known: {list(BRIEF_KEYS)}")
+        p.brief["share"] = _share(p.brief.get("share", 1.0), "brief.share")
+        budget = p.brief.get("budget")
+        try:
+            p.brief["budget"] = [float(x) for x in budget]
+        except (TypeError, ValueError):
+            raise ValueError(f"brief.budget must be a list of factors on the base price, got {budget!r}") from None
+        if not p.brief["budget"] or min(p.brief["budget"]) <= 0:
+            raise ValueError("brief.budget must hold at least one factor on the base price, each above 0")
+        p.brief["terms"] = bool(p.brief.get("terms", False))
+        if p.brief["terms"]:
+            for t in p.buyer_types:                    # every type's terms must be expressible in % of price
+                p.brief_values(t.name, next(iter(p.intents)))
+    unknown = set(p.dialogue) - {"budget_question"}
+    if unknown:
+        raise ValueError(f"dialogue: unknown keys {sorted(unknown)}; known: ['budget_question']")
+    if "budget_question" in p.dialogue and not str(p.dialogue["budget_question"] or "").strip():
+        raise ValueError("dialogue.budget_question must be the text of the question")
+    planted = p.truth.get("dialogue") or {}
+    unknown = set(planted) - set(DIALOGUE_TRUTH)
+    if unknown:
+        raise ValueError(f"truth.dialogue: unknown keys {sorted(unknown)}; allowed: {list(DIALOGUE_TRUTH)}")
+    for key in ("answer_rate", "leak_rate"):
+        if key in planted:
+            _share(planted[key], f"truth.dialogue.{key}")
+    neg = p.truth.get("negotiation") or {}
+    if isinstance(neg, dict) and "terms_rate" in neg:
+        _share(neg["terms_rate"], "truth.negotiation.terms_rate")

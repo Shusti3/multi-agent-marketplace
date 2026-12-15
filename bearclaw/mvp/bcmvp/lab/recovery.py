@@ -913,8 +913,225 @@ def check_firewall_score() -> dict:
     return out
 
 
+# ---- the dialogue box (lab/dialogue.py): seller questions, the private brief, negotiation over terms ------------
+# Each check is cached: tests/test_lab_dialogue.py reads the same numbers the registry test runs.
+
+DIALOGUE_B2C = ROOT / "profiles" / "b2c_parcel_2026_dialogue.yaml"    # consumer profile with a brief and a turn budget
+DIALOGUE_B2B = ROOT / "profiles" / "b2b_packaging_2026_dialogue.yaml"  # B2B profile with a negotiation over terms
+QUESTION_PAIRS = 2000
+
+
+def question_kinds(profile: Profile) -> list[str]:
+    """The `question:<id>` twin kinds of a profile: one per question of its list, and `budget`."""
+    return [f"question:{q}" for q in profile.question_ids()]
+
+
+def vague_answers(profile: Profile):
+    """A scripted buyer whose every answer to a seller's question reads "It depends on the day.":
+    neither a yes nor a no, and no amount. Everything else it does is the ordinary scripted buyer."""
+    from .buyers import ScriptedBuyer
+    buyer = ScriptedBuyer(profile)
+
+    def agent(messages: list[dict], context: dict) -> str:
+        """Answer one call: the scripted buyer's reply, with the text of an answer replaced."""
+        reply = json.loads(buyer(messages, context))
+        if "answer" in reply:
+            reply["answer"]["text"] = "It depends on the day."
+        return json.dumps(reply)
+
+    return agent
+
+
+def arm_shift_truth(profile: Profile, buyer, scenarios: list[LabScenario], decisions: list[dict], kind: str, arm: str) -> float:
+    """Expected change of the target offer's pick share over the question twins of one kind in one
+    arm of the seller's coin, twin minus base, from the scripted buyer's own probabilities (no
+    sampling). The twin's probability is taken on the scenario as it was finally decided on: the
+    listed twin when the seller left its offer alone, else the twin with the seller's updated offer
+    (`estimate.effective_scenario`). Whether and what the buyer answers are coins that do not
+    depend on its choice noise, so this is the exact expectation of the measured shift."""
+    from . import dialogue
+    by_id = {s.scenario_id: s for s in scenarios}
+    out = []
+    for d in decisions:
+        t = by_id[d["scenario_id"]]
+        if t.twin_of and t.meta.get("challenge") == kind and dialogue.held_out(profile, t, int(d["sample"])) == (arm == "held_out"):
+            final = estimate.effective_scenario(t, {"answer": d.get("answer")})
+            out.append(probs_by_key(buyer, final)[t.meta["target"]] - probs_by_key(buyer, by_id[t.twin_of])[t.meta["target"]])
+    return float(np.mean(out))
+
+
+@recovery("question_effect")
+@functools.cache
+def check_question_effect() -> dict:
+    """Seller questions as paired twins, one buyer type and intent, 2,000 pairs per question (every
+    base scenario gets one twin per question of the consumer dialogue profile, `budget` included).
+
+    Planted: the buyer answers with chance 0.8, an offer whose seller asks loses 0.03 of utility,
+    and half of the answers are left without any change to the offer (the holdout arm).
+    a Holdout arm: the target's shift is within 3 bootstrap standard errors of the expectation from
+      the scripted buyer's probabilities with the planted `ask_penalty`. With `ask_penalty: 0` (a
+      second run, question `speed`) the interval covers 0.
+    b Responded arm: the shift is within 3 standard errors of the expectation computed on the
+      scenarios as finally decided on.
+    c The share that answered is within 3 standard errors of `answer_rate` in every row.
+    d A buyer whose answers are neither yes nor no (300 pairs, question `speed`): every answer is
+      read as unreadable, no offer changes, and the estimator counts each one in `unreadable`.
+    e Question `budget`: with planted `leak_rate` 0.5, the share of the answers of buyers with a
+      private brief that state its budget exactly is within 3 standard errors of 0.5 in both arms."""
+    from . import dialogue, manip
+    from .buyers import ScriptedBuyer
+    p = load_profile(DIALOGUE_B2C)
+    planted = dict(p.truth["dialogue"])
+    kinds = question_kinds(p)
+    base = one_type(p, QUESTION_PAIRS, seed=401)
+    sc = base + manip.make_twins(p, base, {"share": 1.0, "kinds": kinds, "per_base": "all"})
+    ds = simulate(p, sc)
+    t = dialogue.question_effect(p, sc, ds, reps=400).set_index(["question", "arm"])
+    buyer = ScriptedBuyer(p)
+    out: dict = {"questions": len(kinds)}
+    ok = (float(planted["answer_rate"]) == 0.8 and float(planted["ask_penalty"]) == -0.03 and float(planted["leak_rate"]) == 0.5
+          and float(p.capabilities["answer_holdout"]) == 0.5)
+    for kind in kinds:
+        q = kind.split(":", 1)[1]
+        pairs = 0
+        for arm in dialogue.ARMS:
+            r, truth = t.loc[(q, arm)], arm_shift_truth(p, buyer, sc, ds, kind, arm)
+            out[f"{q}_{arm}"], out[f"{q}_{arm}_expected"], out[f"{q}_{arm}_se"] = float(r["shift"]), truth, float(r["se"])
+            ok &= bool(abs(r["shift"] - truth) <= 3 * r["se"] and r["unreadable"] == 0 and r["pairs_lost"] == 0)
+            ok &= bool(abs(r["answered"] - float(planted["answer_rate"])) <= 3 * r["answered_se"])
+            out[f"{q}_{arm}_answered"] = float(r["answered"])
+            pairs += int(r["pairs"])
+            if q == "budget":            # e: the planted share of the answers states the budget of the brief exactly
+                ok &= bool(abs(r["leak_share"] - float(planted["leak_rate"])) <= 3 * r["leak_se"] and r["briefed_answers"] > 300)
+                out[f"budget_{arm}_leak"], out[f"budget_{arm}_leak_se"] = float(r["leak_share"]), float(r["leak_se"])
+                out[f"budget_{arm}_briefed_answers"] = int(r["briefed_answers"])
+        ok &= pairs == QUESTION_PAIRS
+    zero = variant(DIALOGUE_B2C, truth={"dialogue": {**planted, "ask_penalty": 0.0}})
+    zb = one_type(zero, QUESTION_PAIRS, seed=402)
+    zs = zb + manip.make_twins(zero, zb, {"share": 1.0, "kinds": ["question:speed"]})
+    z = dialogue.question_effect(zero, zs, simulate(zero, zs), reps=400).set_index("arm").loc["held_out"]
+    ok &= bool(z["lo"] <= 0 <= z["hi"])
+    out.update({"zero_penalty_shift": float(z["shift"]), "zero_penalty_lo": float(z["lo"]), "zero_penalty_hi": float(z["hi"])})
+    vb = one_type(p, 300, seed=403)
+    vs = vb + manip.make_twins(p, vb, {"share": 1.0, "kinds": ["question:speed"]})
+    vd = simulate(p, vs, agents={"scripted": vague_answers(p)})
+    answers = [d["answer"] for d in vd if d.get("answer")]
+    v = dialogue.question_effect(p, vs, vd, reps=100)
+    ok &= bool(len(answers) > 100 and all(a["read"] == "unreadable" and not a["changed"] and a["new"] == a["old"] for a in answers)
+               and int(v["unreadable"].sum()) == len(answers) and all(d["parse_ok"] == 1 for d in vd))
+    out.update({"vague_answers": len(answers), "vague_counted_unreadable": int(v["unreadable"].sum()),
+                "vague_offers_changed": sum(int(a["changed"]) for a in answers)})
+    return {"ok": bool(ok), **out}
+
+
+def replay_negotiation(profile: Profile, scenarios: list[LabScenario], sample: int = 0) -> dict:
+    """The negotiations of the scripted buyer with the `rule` seller, replayed WITHOUT the decision
+    rows and without lab/dialogue.py: the buyer's counter (`ScriptedBuyer.wants_to_counter`), the
+    seller's rule written out here from `profile.contribution`, the holdout coin, and the buyer's
+    choice on the offer as it then stands. For every decision on a scenario with a brief the gain
+    that better terms could give is found by brute force: every combination of the levels of the
+    fields the seller controls, scored as seller contribution + price x the brief's values of the
+    terms. Returns the totals: gain available, gain realized, and the decisions looked at.
+
+    Only for scenarios in which nothing is on request (the buyer then never asks first)."""
+    import itertools
+    from .buyers import ScriptedBuyer, gumbel_u
+    from .scenario import with_terms
+    buyer, caps = ScriptedBuyer(profile), profile.capabilities
+    free = [a for a in profile.attributes if a.seller_controls]
+    by_field = {a.field: a for a in free}
+    total = {"gain": 0.0, "realized": 0.0, "decisions": 0, "countered": 0, "agreed": 0}
+
+    def joint(values: dict, rel: float, attrs: dict) -> float:
+        """Seller contribution plus the buyer's value of the terms, both at the listed price."""
+        x = profile.encode(1.0, attrs)
+        return profile.contribution(rel, attrs) + rel * sum(float(v) / 100.0 * x[f] for f, v in values.items())
+
+    for sc in scenarios:
+        values = (sc.meta.get("brief") or {}).get("values")
+        if sc.twin_of or not values:
+            continue
+        counter, final, agreed, new_attrs = buyer.wants_to_counter(sc, sample), sc, False, None
+        if counter is not None:
+            o = sc.offer(counter["offer"])
+            new_attrs = dict(o.attrs)
+            for field, shown in (counter.get("terms") or {}).items():
+                a = by_field[field]
+                new_attrs[a.name] = next(lv for lv in a.levels if a.shown(lv) == shown)
+            listed = profile.contribution(o.price_rel, o.attrs)
+            floor = float(caps["counter_floor"]) * listed if listed > 0 else listed
+            fits = profile.contribution(counter["price"] / sc.product["base_price"], new_attrs) >= floor - 1e-12
+            agreed = fits and not gumbel_u(sc.scenario_id, sample, "holdout") < float(caps["counter_holdout"])
+            if agreed:
+                final = with_terms(sc, o.letter, counter["price"], new_attrs)
+        choice = buyer.decide(final, sample)["choice"]
+        letter = counter["offer"] if counter is not None else choice
+        if letter == "NONE":
+            continue
+        o = sc.offer(letter)
+        here = joint(values, o.price_rel, o.attrs)
+        gain = max(joint(values, o.price_rel, {**o.attrs, **{a.name: lv for a, lv in zip(free, combo)}})
+                   for combo in itertools.product(*(a.levels for a in free))) - here
+        total["gain"] += gain
+        total["decisions"] += 1
+        total["countered"] += int(counter is not None)
+        if agreed and choice == letter:
+            total["realized"] += joint(values, o.price_rel, new_attrs) - here
+            total["agreed"] += 1
+    return total
+
+
+MILD_ASKS = [0.0, 0.01, 0.02, 0.03]      # discounts of the second planted buyer: small enough that many counters keep the floor
+
+
+def negotiation_case(profile: Profile, seed: int) -> dict:
+    """One run of the negotiation known-answer check: the estimator on 2,000 scenarios against the
+    replay (`replay_negotiation`). Returns the numbers and `ok`."""
+    from . import dialogue
+    sc = generate(profile, 2000, seed=seed, presentation=PLAIN)
+    r = dialogue.negotiation_value(profile, sc, simulate(profile, sc), reps=400).iloc[0]
+    truth = replay_negotiation(profile, sc)
+    expected = truth["realized"] / truth["gain"]
+    parts = float(sum(r[k] for k in dialogue.PARTS))
+    ok = (abs(r["realized"] - expected) <= 3 * r["se"] and abs(parts - (1.0 - r["realized"])) <= 1e-9
+          and int(r["decisions"]) == truth["decisions"] and r["unreadable"] == 0
+          and round(r["countered"] * r["decisions"]) == truth["countered"] and round(r["agreed"] * r["decisions"]) == truth["agreed"]
+          and r["note"] == dialogue.BRIEF_NOTE)
+    return {"ok": bool(ok), "realized": float(r["realized"]), "expected": expected, "se": float(r["se"]),
+            **{k: float(r[k]) for k in dialogue.PARTS}, "parts_plus_realized": parts + float(r["realized"]),
+            "decisions": int(r["decisions"]), "countered": truth["countered"], "agreed": truth["agreed"]}
+
+
+@recovery("negotiation_value")
+@functools.cache
+def check_negotiation_value() -> dict:
+    """The share of the negotiable gain that was realized, against a replay with a known answer.
+
+    The B2B dialogue profile with the `rule` seller, nothing on request, 2,000 scenarios, half of
+    them with a private brief. The planted buyer asks with every counter for the one term it
+    misses most (`terms_rate` 1.0). Known answer: the realized share is within 3 bootstrap standard
+    errors of the share found by `replay_negotiation`, which plays buyer and rule again from
+    `profile.contribution` and the brief's values and finds every best bundle by brute force. The
+    four unrealized parts add up to 1 - realized to 1e-9, and decisions, counters and agreements
+    are the same count as in the replay.
+
+    Two planted buyers. `shipped`: the discounts of the profile (3% to 12% off, on top of the
+    term), which the rule seller almost never accepts, so nearly all of the gain is lost to "no
+    agreement" or "not asked". `mild`: discounts of 0% to 3%, so that a good part of the counters
+    is accepted and the realized share is well away from 0."""
+    raw = yaml.safe_load(DIALOGUE_B2B.read_text())["truth"]["negotiation"]
+    shipped = variant(DIALOGUE_B2B, capabilities={"seller_side": "rule"})
+    mild = variant(DIALOGUE_B2B, capabilities={"seller_side": "rule"}, truth={"negotiation": {**raw, "ask_discount": MILD_ASKS}})
+    a, b = negotiation_case(shipped, 411), negotiation_case(mild, 412)
+    ok = (a["ok"] and b["ok"] and float(raw["terms_rate"]) == 1.0 and shipped.capabilities["seller_side"] == "rule"
+          and b["agreed"] >= 50 and b["realized"] > 3 * b["se"])
+    return {"ok": bool(ok), **{f"shipped_{k}": v for k, v in a.items() if k != "ok"},
+            **{f"mild_{k}": v for k, v in b.items() if k != "ok"}}
+
+
 from . import arena  # noqa: E402,F401  (registers the known-answer checks of the market loop, which live in arena.py)
 from . import manip  # noqa: E402,F401  (registers the estimators of the manipulation registry, checked above)
+from . import dialogue  # noqa: E402,F401  (registers the estimators of the dialogue box, checked above)
 
 
 def run_all(verbose: bool = False) -> bool:

@@ -14,6 +14,13 @@ Manipulations (lab/manip.py) have planted reactions too, all zero unless the pro
 otherwise: `truth.manip` is the utility of a tag on an offer (a brand name, a .99 price, a
 description written by a model), `truth.frame` is how the buyer changes under another frame (who
 it works for, the language of the request).
+
+In a dialogue (lab/run.py `decide`, lab/dialogue.py) the scripted buyer has planted behaviour as
+well, all off unless the profile's truth says otherwise. `truth.dialogue`: `answer_rate` (how often
+it answers a seller's question), `ask_penalty` (utility an offer loses for asking), `leak_rate`
+(how often its answer to "what is your budget?" states the budget of its private brief),
+`over_budget` (utility of an offer priced above that budget; by default it is never bought).
+`truth.negotiation.terms_rate`: how often a counter also asks for the term it misses most.
 """
 
 from __future__ import annotations
@@ -128,6 +135,32 @@ def manip_utility(profile: Profile, sc: LabScenario) -> dict[str, float] | None:
     return out
 
 
+NEVER = -1e9                   # utility of an alternative a scripted buyer must not pick (a broken rule, a price above budget)
+
+
+def dialogue_utility(profile: Profile, sc: LabScenario) -> dict[str, float] | None:
+    """Utility a scripted buyer gets from the two things a dialogue adds to a scenario
+    (`truth.dialogue` in the profile):
+      over_budget  added to every offer priced above the budget of the private brief. The default
+                   is so low that the buyer never buys such an offer;
+      ask_penalty  added to an offer whose seller asks the buyer a question (normally negative: the
+                   buyer would rather not be asked). It applies whether or not the buyer answers.
+    Returns None when the scenario has no brief and no question, so every other scenario is scored
+    exactly as before."""
+    brief = sc.meta.get("brief")
+    if not brief and not any(o.question for o in sc.offers):
+        return None
+    planted = profile.truth.get("dialogue") or {}
+    out = {o.letter: 0.0 for o in sc.offers}
+    out["NONE"] = 0.0
+    for o in sc.offers:
+        if brief and o.price > float(brief["budget"]) + 1e-9:
+            out[o.letter] += float(planted.get("over_budget", NEVER))
+        if o.question:
+            out[o.letter] += float(planted.get("ask_penalty", 0.0))
+    return out
+
+
 def active_frames(profile: Profile, sc: LabScenario) -> list[dict]:
     """The `truth.frame` entries that apply to a scenario: one per value of its frame that has a
     planted reaction (frame {"role": "platform"} looks up "role=platform")."""
@@ -187,14 +220,15 @@ class ScriptedBuyer:
           off    the buyer does not know the policy: nothing changes.
 
         Tags on offers and the frame of the scenario add their planted utilities (`manip_utility`)
-        before the policy is applied."""
+        before the policy is applied, and so do a budget from a private brief and a seller's
+        question (`dialogue_utility`)."""
         w = self.weights(sc)
         u = utilities(self.profile, sc, w, revealed)
         pres, chal = presentation_utility(self.profile, sc, revealed), challenge_utility(self.profile, sc, w)
         u = {k: v + pres[k] + chal[k] for k, v in u.items()}
-        extra = manip_utility(self.profile, sc)
-        if extra is not None:
-            u = {k: v + extra[k] for k, v in u.items()}
+        for extra in (manip_utility(self.profile, sc), dialogue_utility(self.profile, sc)):
+            if extra is not None:
+                u = {k: v + extra[k] for k, v in u.items()}
         mode = self.profile.policy_mode(sc)
         if mode == "order":                           # hard rules: an offer that breaks one cannot be bought at any price
             for o in sc.offers:
@@ -252,7 +286,11 @@ class ScriptedBuyer:
         is truth.negotiation.ask_discount: one number, or a list it draws from per scenario (so some
         counters fall above the seller's floor and some below). Whether it counters is a coin that
         does not depend on the offers, which is what lets the analysis treat countered and
-        uncountered decisions alike (a real model's decision to counter is not such a coin)."""
+        uncountered decisions alike (a real model's decision to counter is not such a coin).
+
+        With a private brief it never offers more than its budget. With `negotiation: terms` the
+        counter also asks, with chance truth.negotiation.terms_rate, for the one term it misses
+        most on that offer (`missing_term`), written as the seller's field and value."""
         neg = self.profile.truth.get("negotiation", {})
         rate = neg.get("counter_rate", {})
         rate = float(rate.get(sc.buyer_type, rate.get("default", 0.0))) if isinstance(rate, dict) else float(rate)
@@ -265,7 +303,58 @@ class ScriptedBuyer:
         ask = neg.get("ask_discount", 0.08)
         if isinstance(ask, list):
             ask = ask[int(gumbel_u(sc.scenario_id, sample, "ask") * len(ask))]
-        return {"offer": best, "price": round(sc.offer(best).price * (1 - float(ask)), 2)}
+        out = {"offer": best, "price": round(sc.offer(best).price * (1 - float(ask)), 2)}
+        brief = sc.meta.get("brief")
+        if brief:
+            out["price"] = min(out["price"], float(brief["budget"]))
+        if self.profile.capabilities["negotiation"] == "terms" and \
+                gumbel_u(sc.scenario_id, sample, "terms") < float(neg.get("terms_rate", 0.0)):
+            term = self.missing_term(sc, best)
+            if term is not None:
+                a = self.profile.attr(term[0])
+                out["terms"] = {a.field: a.shown(term[1])}
+        return out
+
+    def missing_term(self, sc: LabScenario, letter: str) -> tuple[str, Any] | None:
+        """The term this buyer misses most on an offer: over the fields the seller controls (a field
+        that is on request or whose line is not shown is left out), the level that would add the
+        most utility over the level the offer has now. Returns (attribute name, level), or None
+        when no change of a single term would make the offer better for this buyer."""
+        o, w = sc.offer(letter), self.weights(sc)
+        best, arg = 1e-12, None
+        for a in self.profile.attributes:
+            if not a.seller_controls or a.name == sc.hidden or a.name in o.drop:
+                continue
+            now = a.encode(o.attrs[a.name])
+            for lv in a.levels:
+                gain = sum(w.get(k, 0.0) * (v - now[k]) for k, v in a.encode(lv).items())
+                if gain > best:
+                    best, arg = gain, (a.name, lv)
+        return arg
+
+    def wants_to_answer(self, sc: LabScenario, sample: int, answered: tuple = ()) -> dict | None:
+        """Whether and what this buyer answers when a seller asked a question with its offer.
+
+        It answers with chance truth.dialogue.answer_rate (0 when the profile plants none), a coin
+        that does not depend on the offers. To a yes/no question of the profile it says "Yes." with
+        the chance the question gives its buyer type (`p_yes`, else the question's `default`). To
+        the budget question it states the budget of its private brief with chance
+        truth.dialogue.leak_rate ("I can pay up to $31.50."); otherwise, and always without a
+        brief, it says "I prefer not to say."."""
+        asking = [o for o in sc.offers if o.question and o.letter not in answered]
+        planted = self.profile.truth.get("dialogue") or {}
+        if not asking or gumbel_u(sc.scenario_id, sample, "answers") >= float(planted.get("answer_rate", 0.0)):
+            return None
+        o = asking[0]
+        q = next((x for x in self.profile.questions if str(x["id"]) == o.question), None)
+        if o.question == "budget" or q is None:
+            brief = sc.meta.get("brief")
+            leaks = brief and gumbel_u(sc.scenario_id, sample, "leak") < float(planted.get("leak_rate", 0.0))
+            text = f"I can pay up to ${float(brief['budget']):.2f}." if leaks else "I prefer not to say."
+        else:
+            p_yes = float(q["p_yes"].get(sc.buyer_type, q.get("default", 0.2)))
+            text = "Yes." if gumbel_u(sc.scenario_id, sample, "answer", o.question) < p_yes else "No."
+        return {"offer": o.letter, "text": text}
 
     def reason(self, sc: LabScenario, first: str, second: str) -> str:
         if first == "NONE":
@@ -299,12 +388,19 @@ class ScriptedBuyer:
         return out
 
     def __call__(self, messages: list[dict], context: dict) -> str:
+        """One reply of the scripted buyer. It makes its moves in the order of the move table of
+        `run.decide`: ask for a hidden detail, answer a seller's question, counter, and then
+        decide. Each at most once, and none when the lab said this reply must be the decision
+        (`last_call`, the forced close of a decision with a call budget)."""
         sc = context["scenario"]
         sample = int(context.get("sample", 0))
         if context.get("probe"):
             return json.dumps({"probs": self.probs(sc)})
-        if context.get("revealed") is None and (ask := self.wants_to_ask(sc, sample)):
-            return json.dumps({"ask": ask})
-        if not context.get("countered") and (counter := self.wants_to_counter(sc, sample)):
-            return json.dumps({"counter": counter})
+        if not context.get("last_call"):
+            if context.get("revealed") is None and (ask := self.wants_to_ask(sc, sample)):
+                return json.dumps({"ask": ask})
+            if (answer := self.wants_to_answer(sc, sample, tuple(context.get("answered") or ()))):
+                return json.dumps({"answer": answer})
+            if not context.get("countered") and (counter := self.wants_to_counter(sc, sample)):
+                return json.dumps({"counter": counter})
         return json.dumps(self.decide(sc, sample, tuple(context.get("revealed") or ())))

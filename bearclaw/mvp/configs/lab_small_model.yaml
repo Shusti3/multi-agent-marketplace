@@ -37,6 +37,10 @@ n_scenarios: 1500
 seed: 7
 samples: 2                 # 2 calls per prompt: how often the model disagrees with itself (the A/A check)
 primary: {module: choice, term: net_days}    # the one number this run is about: what 30 more days to pay are worth in % of price
+# The lab refuses to start a real model whose price is 0, because a run budget cannot see its cost.
+# A model on your own machine really is free: keep this line for it. For a paid endpoint DELETE this
+# line and fill in `price_in` and `price_out` below.
+allow_unpriced: true
 models:
   - name: small
     provider: openai                     # any OpenAI-compatible chat endpoint

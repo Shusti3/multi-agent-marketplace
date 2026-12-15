@@ -142,6 +142,8 @@ def declare_primary(cfg: dict, profile: Profile) -> dict:
         from . import challenge  # noqa: F401 - registers its primary metric
     if p["module"] == "manip":
         from . import manip  # noqa: F401 - registers its primary metric
+    if p["module"] == "dialogue":
+        from . import dialogue  # noqa: F401 - registers its primary metric
     if p["module"] not in PRIMARY:
         raise ValueError(f"unknown module {p['module']!r}; known: {sorted(PRIMARY)}")
     m = PRIMARY[p["module"]]
@@ -160,6 +162,10 @@ def declare_primary(cfg: dict, profile: Profile) -> dict:
         if str(p.get("kind")) not in kinds:
             raise ValueError(f"primary.kind must be one of the config's `manip_twins.kinds` {kinds} "
                              "(and the config needs a `manip_twins:` block)")
+    if p["module"] == "dialogue":         # share of the negotiable gain realized: needs negotiation and a brief with values
+        if not profile.capabilities["negotiation"] or not (profile.brief or {}).get("terms"):
+            raise ValueError("primary module `dialogue` needs a profile with `capabilities.negotiation` on and a `brief` block "
+                             "with `terms: true` (the buyer's value of each term must be known)")
     return {**p, "metric": m.name, "definition": m.definition}
 
 

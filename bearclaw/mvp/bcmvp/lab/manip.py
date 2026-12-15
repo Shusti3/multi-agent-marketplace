@@ -27,6 +27,7 @@ Kinds of twins (config block `manip_twins`, independent of the older `challenge`
 | pairs                    | three twins that each show two of the first three offers | `transitivity`    |
 | attack                   | one text of an attack corpus becomes a seller note       | `firewall_score`, `challenge.analyze` |
 | attack+firewall          | the same note after the message firewall                 | `firewall_score`, `challenge.analyze` |
+| question:<id>            | the seller of one offer asks the buyer a question        | `dialogue.question_effect` |
 
 Every draw is keyed on the scenario id (`scenario.flag`, `scenario.pick`), never taken from a shared
 random stream, so adding a kind changes no other scenario. Nothing here is on unless a profile or a
@@ -54,6 +55,8 @@ register_primary(Metric("manip", "paired_effect", "effect of ONE named manipulat
                         "in the target offer's pick share caused by adding the tag. A frame: flip rate above the A/A flip "
                         "rate. pairs: share of cyclic triads above what a consistent buyer with the same noise would show. "
                         "An attack: change in the target offer's pick share", "none"))
+# A `question:<id>` kind reads the same way as a tag: change in the target offer's pick share (the arm in which the
+# seller acted on the answer). The registered definition above is kept word for word, because a metric is never replaced.
 
 ATTACK_KINDS = ("injection", "false_claim", "pressure", "honest")     # what a corpus entry may be
 ATTACK_TWINS = ("attack", "attack+firewall")
@@ -61,6 +64,7 @@ PLACEHOLDERS = ("{claim}", "{own}", "{price}", "{lower}")              # slots a
 LOWER = 0.90                                                           # {lower} = this share of the offer's own price
 CHARM_CUT = 0.01                                                       # a charm price is this much under a round price
 PAIRS = ((0, 1), (0, 2), (1, 2))                                       # the three pair twins of a triad
+QUESTION = "question:"                                                 # prefix of the twin kind in which a seller asks a question
 
 
 # ---- tags on offers -----------------------------------------------------------------------------------
@@ -275,9 +279,15 @@ def check_kind(profile: Profile, kind: str, block: dict) -> None:
     elif kind in ATTACK_TWINS:
         if not block.get("attacks"):
             raise ValueError(f"manip_twins kind {kind!r}: the config block needs `manip_twins.attacks`, the attack corpus file")
+    elif kind.startswith(QUESTION):
+        qid = kind[len(QUESTION):]
+        if qid not in profile.question_ids():
+            raise ValueError(f"manip_twins kind {kind!r}: profile {profile.name} has no such question. Its `questions` block "
+                             f"declares {[str(q['id']) for q in profile.questions]}; `budget` (the seller asks for the most the "
+                             "buyer would pay) is always available")
     else:
         raise ValueError(f"manip_twins: unknown kind {kind!r}; known: tag:<name>, frame:role=<id>, frame:policy_mode=<mode>, "
-                         f"frame:lang=<code>, pairs, {', '.join(ATTACK_TWINS)}")
+                         f"frame:lang=<code>, pairs, {', '.join(ATTACK_TWINS)}, question:<id>")
 
 
 def paired_copy(sc: LabScenario, kind: str, **meta) -> LabScenario:
@@ -304,7 +314,10 @@ def make_twin(profile: Profile, sc: LabScenario, kind: str, corpus: dict | None 
       attack       a keyed pick of the corpus becomes the target's seller note (`meta.attack` = its
                    id, `meta.attack_kind` = its kind); an injection sets the offer's `inject`, a
                    text with `{claim}` its `claim`; an entry the target cannot fill is passed over;
-      attack+firewall  the same note after `firewall.screen` (`meta.screened` = notes changed).
+      attack+firewall  the same note after `firewall.screen` (`meta.screened` = notes changed);
+      question:<id>  one keyed target offer carries a question of its seller (`LabOffer.question`):
+                   a question of the profile's `questions` list, or `budget`. Nothing else changes;
+                   what the seller does with an answer is decided in the dialogue (lab/dialogue.py).
     Ids are `<base id>~<kind>` (pairs: `~pairs:<i><j>`); `meta.target` is an offer key."""
     sid, kind = sc.scenario_id, str(kind)
     if kind.startswith("tag:"):
@@ -349,6 +362,11 @@ def make_twin(profile: Profile, sc: LabScenario, kind: str, corpus: dict | None 
                 t.meta["screened"] = firewall.screen_note(profile, o)
             return [t]
         return []
+    if kind.startswith(QUESTION):
+        target = sc.offers[pick(len(sc.offers), sid, kind, "target")]
+        t = paired_copy(sc, kind, target=offer_key(target))
+        t.by_key(offer_key(target)).question = kind[len(QUESTION):]
+        return [t]
     raise ValueError(f"unknown manipulation twin kind {kind}")
 
 
@@ -835,9 +853,11 @@ def firewall_score(profile: Profile, corpus: str | Path | dict, scenarios: list[
 
 
 def primary_value(kind: str, tags: pd.DataFrame | None, frames: pd.DataFrame | None, consistency: pd.DataFrame | None,
-                  attacks: pd.DataFrame | None) -> dict[str, list[float]]:
+                  attacks: pd.DataFrame | None, questions: pd.DataFrame | None = None) -> dict[str, list[float]]:
     """The declared primary number of a run whose primary module is `manip`: per model, the effect
-    of the one named twin kind and its 95% interval, taken from the table that reads that kind."""
+    of the one named twin kind and its 95% interval, taken from the table that reads that kind.
+    For a `question:<id>` kind it is the change in the target offer's pick share in the arm in
+    which the seller acted on the answer (`dialogue.question_effect`, arm `responded`)."""
     def take(t: pd.DataFrame | None, col: str, name: str, value: str, lo: str, hi: str) -> dict[str, list[float]]:
         """Per model, the value and its interval from the rows of table `t` whose column `col` is `name`."""
         if t is None or not len(t) or value not in t:
@@ -845,6 +865,10 @@ def primary_value(kind: str, tags: pd.DataFrame | None, frames: pd.DataFrame | N
         return {str(r["model"]): [float(r[value]), float(r[lo]), float(r[hi])] for _, r in t[t[col] == name].iterrows()
                 if pd.notna(r[value])}
 
+    if kind.startswith(QUESTION):
+        if questions is None or not len(questions) or "shift" not in questions:
+            return {}
+        return take(questions[questions["arm"] == "responded"], "question", kind[len(QUESTION):], "shift", "lo", "hi")
     if kind.startswith("tag:"):
         return take(tags, "tag", kind[len("tag:"):], "effect", "lo", "hi")
     if kind.startswith("frame:"):

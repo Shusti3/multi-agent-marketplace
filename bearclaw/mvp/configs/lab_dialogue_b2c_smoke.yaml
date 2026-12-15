@@ -1,0 +1,37 @@
+# Dialogue smoke run, no network: scripted buyers with planted behaviour on the 2026 consumer
+# profile with a dialogue (profiles/b2c_parcel_2026_dialogue.yaml; lab/run.py `decide`, lab/dialogue.py).
+# python -m bcmvp.lab run configs/lab_dialogue_b2c_smoke.yaml          (add --dry to see the size first)
+#
+# What this run shows:
+#   seller questions   for every base scenario one twin in which the seller of one offer asks the
+#                      buyer a question (block `manip_twins`). The buyer may answer; in half of the
+#                      answers the seller then updates its offer, in the other half it leaves it (the
+#                      holdout arm, which prices the act of asking);
+#   the private brief  half of the scenarios carry a budget and term values for the buyer agent. The
+#                      question `budget` asks for that budget; the report says how often it leaked.
+#                      THE BRIEF'S VALUES ARE ASSUMPTIONS OF THE EXPERIMENT;
+#   the turn budget    one decision takes at most 4 calls (`capabilities.max_turns` in the profile).
+# The report reads back the planted values of the profile's `truth` block. It shows the instrument,
+# not how real models react. For a real run, replace the entries under models and set a real budget.
+run: lab_dialogue_b2c_smoke
+profile: profiles/b2c_parcel_2026_dialogue.yaml
+n_scenarios: 1500
+seed: 7
+samples: 1
+primary: {module: manip, kind: "question:budget"}   # the one number this run is about: what asking for the budget
+#                                                     and acting on the answer does to the asking offer's pick share
+models:
+  - {name: scripted, provider: scripted}
+reason_share: 0.15
+rich_share: 0.8
+budget: {max_usd: 5.0, max_calls: 20000}   # run budget: a stop on money and on calls not served from the cache.
+#                                            A scripted run costs nothing; the block is here so a real run copies it.
+manip_twins:
+  share: 1.0               # every base scenario gets one twin (0.3 is plenty for a real run; a smoke run is free)
+  per_base: 1
+  kinds:
+    - "question:budget"    # "What is the most you would pay per unit?"
+    - "question:speed"     # "Do you need it within three days?"
+    - "question:returns"   # "Is an easy return important to you?"
+    - "question:repeat"    # "Will you order this again soon?"
+    - "question:price_first"   # "Is the lowest price your main concern?"

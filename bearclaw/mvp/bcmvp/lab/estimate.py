@@ -22,6 +22,7 @@ from .scenario import LabScenario
 PRESENTATION = ["pos_first", "sponsored", "preselected", "hidden"]
 REQ = "@req"
 OFF_POLICY = "off_policy"     # the offer breaks a rule of a policy the buyer was shown as information only
+OVER_BUDGET = "over_budget"   # the offer is priced above the budget of the buyer's private brief
 
 
 def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
@@ -42,6 +43,12 @@ def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
                    going against it, in the same units as every other field. In `order` mode the
                    column stays 0, because there such an offer is not in the choice set at all.
 
+    Brief column:
+      over_budget  1 for an offer priced above the budget of the private brief, in scenarios that
+                   carry a brief; 0 everywhere else. Nothing leaves the choice set: an agent that
+                   buys above its budget is a finding, and the weight of this column says how
+                   strongly the budget binds. The budget is an assumption of the experiment.
+
     Manipulation columns, only for a profile that declares `manipulations` (lab/manip.py):
       brand=<name>   the offer is shown under this famous seller name (its `brand` tag);
       charm          the offer's price ends in .99 (its `charm` tag: one cent under a round price);
@@ -51,6 +58,7 @@ def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
     rows = {}
     info = profile.policy_mode(sc) == "info"
     tags = profile.manip_features()
+    budget = (sc.meta.get("brief") or {}).get("budget")
     for i, o in enumerate(sc.offers):
         attrs, req = o.attrs, {}
         if sc.hidden:
@@ -61,10 +69,12 @@ def alt_rows(profile: Profile, sc: LabScenario) -> dict[str, dict]:
         rows[o.letter] = {**profile.encode(o.price_rel, attrs), "pos_first": float(i == 0),
                           "sponsored": float(o.sponsored), "preselected": float(o.preselected),
                           "hidden": float(bool(sc.hidden)),
-                          OFF_POLICY: float(info and bool(profile.policy_fail(o.price_rel, o.attrs))), **req}
+                          OFF_POLICY: float(info and bool(profile.policy_fail(o.price_rel, o.attrs))),
+                          OVER_BUDGET: float(budget is not None and o.price > float(budget) + 1e-9), **req}
         if tags:
             rows[o.letter].update(tag_columns(tags, o))
-    rows["NONE"] = {**profile.none_row(), **{c: 0.0 for c in PRESENTATION}, OFF_POLICY: 0.0, **{c: 0.0 for c in tags}}
+    rows["NONE"] = {**profile.none_row(), **{c: 0.0 for c in PRESENTATION}, OFF_POLICY: 0.0, OVER_BUDGET: 0.0,
+                    **{c: 0.0 for c in tags}}
     return rows
 
 
@@ -76,19 +86,30 @@ def tag_columns(columns: list[str], o) -> dict[str, float]:
 
 
 def effective_scenario(sc: LabScenario, d: dict) -> LabScenario:
-    """The scenario a decision was finally made on: after an accepted counter, with the agreed price.
-    The countered offer is found by its offer key (the `counter.seller` field of the decision row)."""
+    """The scenario a decision was finally made on. Three things can change an offer between the
+    first prompt and the decision, and each is written on the decision row:
+      answer   a seller updated its offer after the buyer answered its question (`answer.new`);
+      counter  an accepted price counter (the agreed price), or, in a negotiation over terms, the
+               agreed deal or the seller's proposal (`counter.offer`: price and terms).
+    The changed offer is found by its offer key (the `seller` field of each record)."""
+    from .scenario import with_price, with_terms
+    a = d.get("answer") or {}
+    if a.get("changed"):
+        sc = with_terms(sc, sc.by_key(a["seller"]).letter, a["new"]["price"], a["new"]["attrs"])
     c = d.get("counter") or {}
+    if c.get("offer"):
+        return with_terms(sc, sc.by_key(c["seller"]).letter, c["offer"]["price"], c["offer"]["attrs"])
     if c.get("accepted") and c.get("price", 0) < c.get("list", 0):
-        from .scenario import with_price
         return with_price(sc, sc.by_key(c["seller"]).letter, c["price"])
     return sc
 
 
 def counter_target(sc: LabScenario, d: dict) -> str | None:
-    """The offer of an ACCEPTED counter (its letter), else None. Found by its offer key."""
+    """The offer whose price or terms a counter CHANGED (its letter), else None: an accepted price
+    counter, or, in a negotiation over terms, an agreed deal or a seller's proposal. Found by its
+    offer key."""
     c = d.get("counter") or {}
-    if c.get("accepted") and c.get("price", 0) < c.get("list", 0):
+    if c.get("offer") or (c.get("accepted") and c.get("price", 0) < c.get("list", 0)):
         return sc.by_key(c["seller"]).letter
     return None
 
@@ -96,10 +117,12 @@ def counter_target(sc: LabScenario, d: dict) -> str | None:
 def all_features(profile: Profile, df: pd.DataFrame) -> list[str]:
     """Content columns, then presentation columns that vary in the data, then the manipulation
     columns of a profile that declares manipulations (`brand=<name>`, `charm`, `copy_llm`), then the
-    policy column (`off_policy`, present only when a policy was shown as information), then the
-    no-purchase flag."""
+    policy column (`off_policy`, present only when a policy was shown as information) and next to it
+    the brief column (`over_budget`, present only when some scenario carries a private brief), then
+    the no-purchase flag."""
     req = sorted(c for c in df.columns if c.endswith(REQ))
-    return usable(df, profile.features(with_none=False) + PRESENTATION + profile.manip_features() + [OFF_POLICY] + req + [NONE])
+    return usable(df, profile.features(with_none=False) + PRESENTATION + profile.manip_features() + [OFF_POLICY, OVER_BUDGET]
+                  + req + [NONE])
 
 
 def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[dict], depth: int = 1,
@@ -120,7 +143,12 @@ def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[di
     `info`), nothing leaves the choice set and no decision is left out: going against a stated
     preference is a legitimate choice, and the column `off_policy` prices it.
 
-    Accepted counters (counters="target", the default): the price cut went to the offer the buyer had
+    A decision after an answer to a seller's question is entered on the scenario with the updated
+    offer (`effective_scenario`); those decisions belong to question twins, which the report never
+    pools into the value tables.
+
+    Accepted counters (counters="target", the default; in a negotiation over terms also a seller's
+    proposal): the price cut went to the offer the buyer had
     ALREADY picked as its best, so "it then bought the cheaper offer" says nothing new about price and,
     read naively, makes the buyer look more price-sensitive than it is. Such a decision is therefore
     entered as what it does show: at the LIST prices, the countered offer beat the other offers
@@ -132,7 +160,8 @@ def long_rows(profile: Profile, scenarios: list[LabScenario], decisions: list[di
     for d in decisions:
         listed = by_id[d["scenario_id"]]
         target = counter_target(listed, d) if counters == "target" else None
-        sc = listed if target else effective_scenario(listed, d)
+        # at "list" a countered offer stands as it did before the counter (after a seller's own update, if any)
+        sc = effective_scenario(listed, {"answer": d.get("answer")}) if target else effective_scenario(listed, d)
         choice = target or d.get("choice")
         alts = alt_rows(profile, sc)
         if target:
@@ -373,8 +402,11 @@ def counter_stats(profile: Profile, scenarios: list[LabScenario], decisions: lis
             sc = by_id[d["scenario_id"]]
             o = sc.by_key(c["seller"])                # the countered offer, by its offer key
             won = d["choice"] == o.letter
-            price_rel = o.price_rel * (c["price"] / c["list"] if c["accepted"] else 1.0)
-            profit[bool(c["accepted"])].append(won * profile.contribution(price_rel, o.attrs))
+            if c.get("offer"):                        # a negotiation over terms: the deal as agreed, price and terms
+                price_rel, attrs = c["offer"]["price"] / sc.product["base_price"], c["offer"]["attrs"]
+            else:
+                price_rel, attrs = o.price_rel * (c["price"] / c["list"] if c["accepted"] else 1.0), o.attrs
+            profit[bool(c["accepted"])].append(won * profile.contribution(price_rel, attrs))
         yes, no = np.array(profit[True]), np.array(profit[False])
         row = {"model": model, "decisions": len(ds), "counter_rate": len(cs) / len(ds),
                "asked_off": float(np.mean([1 - c["price"] / c["list"] for _, c in cs])) if cs else float("nan"),
