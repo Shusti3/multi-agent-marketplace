@@ -16,6 +16,9 @@ know the answer is real?** It covers consumer (B2C) and business (B2B) purchases
 - **Where to read next:**
   - `docs/VM-HANDOFF.md`: how to set the lab up on a fresh machine, the runs on real models in order
     of priority with the cost and the stop of each, and the known gaps before a paid run.
+  - `docs/RUN-PLAN.md`: all 72 questions in three pulses of real runs, the cost and the time of
+    each, and what to cut when a call costs more than estimated.
+  - `docs/KILL-CRITERIA.md`: the five kill criteria K1 to K5, fixed before the first paid call.
   - `docs/CLOSING-2026-12-15.md`: the closing summary of the build of waves 1 to 3 (what went in,
     the proof that the locked experiment was not touched, what is not built, open assumptions).
   - `docs/CONTRACTS.md`: the invariants every change must keep, the shared schema, and the work
@@ -107,7 +110,7 @@ after step 14.
 | File | What it does | Imports from outside `bcmvp/lab/` |
 |---|---|---|
 | `__init__.py` | Package docstring only. | nothing |
-| `__main__.py` | The command line: one sub-command per tool (`run`, `report`, `ledger`, `selfcheck`, `fees`, `sellers`, `belief`, `survival`, `interpret`, `anchor`, `canary`, `equilibrium`, `arena`, `firewall`). | nothing |
+| `__main__.py` | The command line: one sub-command per tool (`run`, `report`, `ledger`, `selfcheck`, `fees`, `sellers`, `belief`, `survival`, `interpret`, `anchor`, `canary`, `equilibrium`, `arena`, `firewall`, `transcripts`, `sensor`). | nothing |
 | `profile.py` | Loads and validates a market profile; derives the model columns; holds the policy rules, the policy mode and the seller's contribution per order. | `modules/costs.py` (`CostModel`) |
 | `scenario.py` | The offer and scenario records, the offer key, keyed random draws, scenario generation, prompt rendering and reply formats. | nothing |
 | `buyers.py` | Scripted buyers: known tastes plus Gumbel noise, used to test every estimator against a known answer. | nothing |
@@ -132,6 +135,9 @@ after step 14.
 | `arena.py` | Market loop: equilibrium, lever value, monopoly benchmark, seller seats, repeated play, collusion index, saturation (step 12). | `analysis/clogit.py`, `core/llm.py` (`LLMClient`, `ModelSpec`, `parse_json_reply`) |
 | `manip.py` | Manipulation registry: offer tags, paired twins, the attack corpus, and the estimators `tag_effect`, `frame_effect`, `transitivity`, `firewall_score` (step 13). | nothing |
 | `dialogue.py` | The seller's side of a dialogue: its reply to an answered question, its reply to a counter on price and terms (rule and box), the readers of yes/no answers and of budget leaks, and the estimators `question_effect` and `negotiation_value` (step 14) | nothing |
+| `reply.py` | Cuts reasoning that a model wrote in front of its answer (`<reasoning>...</reasoning>`, as `openai.gpt-oss-120b` does) off every reply before the lab reads it; `AnswerOnly` wraps the client in `run`, `sellers`, `arena`, `sensor` and `canary` (added 2026-12-15, before the first paid run). | nothing |
+| `transcripts.py` | `Recorder` writes every call of a run, word for word, to `dialogues.jsonl`; the `transcripts` command turns a sample of them, spread over model and condition, into `transcripts.md` and `transcripts.html` (added 2026-12-15). | nothing |
+| `sensor.py` | Question 6.1: a model in the sensor's seat of the belief box, scored on how well it reads buyer type and intent from the request (`sensor` command, added 2026-12-15). | `core/llm.py` (`LLMClient`, `ModelSpec`, `parse_json_reply`) |
 
 The package docstring in `__init__.py` names only three shared modules (`core.llm`,
 `analysis.clogit`, `modules.costs`). The table above is the checked list.
@@ -1131,24 +1137,16 @@ Everything above runs offline and is checked against known answers. At the close
 suite had 345 tests, and 22 more pin the real-model configs.) None of it has touched a real model.
 `docs/CLOSING-2026-12-15.md` is the summary of that build.
 
-The first real work is laid out, in order of priority and with the cost and the stop of every run,
-in `docs/VM-HANDOFF.md`, section 7. The configs are ready (`configs/vm_*.yaml`, six models behind
-the AWS runner's model gate):
+The first real work is laid out in `docs/RUN-PLAN.md` (the three pulses, which run answers which
+of the 72 questions, cost, time, what to cut) and in `docs/VM-HANDOFF.md`, section 7 (how each step
+is started and stopped). The configs are ready: 22 files `configs/vm_*.yaml`, six open-weight
+models behind the AWS runner's model gate, all paid by the AWS credit (no Claude, GPT-6 or Gemini:
+the owner's rule of 2026-12-15). `docs/KILL-CRITERIA.md` fixes, before the first paid call, what
+result ends the idea.
 
-0. **First contact** (`vm_contact`): 30 scenarios per model. Does every model answer in a form the
-   lab can read, and what does a call really cost.
-1. **Canary baseline** per model (`vm_canary`, 200 decisions each).
-2. **One standard run** on the consumer profile (`vm_standard_b2c_wide`, `_strong`), then `report`,
-   `interpret`, `anchor export`, and the 20-scenario pack to the buyer-agent panel (`anchor score`).
-3. **Manipulations** (`vm_manip_b2c_wide`, `_strong`): brand name, price ending, who the agent
-   works for, request language, hostile seller notes.
-4. **Purchasing policy as an order vs as information** (`vm_frames_b2b_wide`).
-5. **The seller asks the buyer a question** (`vm_dialogue_b2c_wide`).
-6. **Negotiation over price and terms** (`vm_terms_b2b_wide`).
-7. **A model in the seller's seat** (`vm_sellers`), 8. **the repeated market** (`vm_arena`), after
-   the equilibrium of the same market has been read as its benchmark.
-
-**Survival** across the four profiles waits for one real seller's costs to replace the assumed ones.
+Added on 2026-12-15 for those runs, all checked with scripted stand-ins only: the `transcripts`
+command and the recorder behind it, the `sensor` command (question 6.1), the cut of leading
+reasoning blocks (`reply.py`), and `vm_` configs for every question that had none.
 
 ## Schema reference
 
@@ -1161,7 +1159,9 @@ of step 14 come from the contract and are marked "".
 
 `runs/lab/<run>/` holds `manifest.json`, `scenarios.jsonl` (one scenario per line, twins included),
 `decisions.jsonl` (one decision per line; a decision can take several calls), `calls.jsonl` (one
-line per call, written by the shared client) and, after `report`, `report.md`.
+line per call, written by the shared client), `dialogues.jsonl` (one line per call with the full
+messages and the full reply, written by `transcripts.Recorder`; a model's reasoning in front of an
+answer is kept here and nowhere else) and, after `report`, `report.md`.
 
 ### `decisions.jsonl`: one row per (scenario, model, sample)
 

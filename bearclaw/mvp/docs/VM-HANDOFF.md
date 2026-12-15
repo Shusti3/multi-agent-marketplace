@@ -1,7 +1,8 @@
 # Moving the lab to a VM and running real models
 
-Status: checked on 2026-12-15 against the lab code of waves 1 to 3 (`git log -1 -- docs/VM-HANDOFF.md`
-names the commit of this version). References into `bcmvp/core/llm.py` are `file:line`; that file is
+Status: checked on 2026-12-15 against the lab code of waves 1 to 3 plus the run-preparation commit of
+the same day (transcripts, the `sensor` command, 22 `vm_` configs at the checked Bedrock prices);
+`git log -1 -- docs/VM-HANDOFF.md` names the commit of this version. References into `bcmvp/core/llm.py` are `file:line`; that file is
 pinned by `tests/test_lab_boundary.py` and does not move. References into `bcmvp/lab/` name the
 function, because those files are still edited.
 
@@ -10,7 +11,8 @@ buyers and sellers (code with planted tastes, no language model) and cost nothin
 called from this repository. The real-model configs (`configs/vm_*.yaml`) were checked offline only:
 against the rules of the runner's model gate (`tests/test_lab_vm_configs.py`) and by sending their
 requests to a local stand-in server. Every cost number below is an estimate until step 0 of section 7
-has been run.
+has been run. The plan of the real runs, pulse by pulse and question by question, is
+`docs/RUN-PLAN.md`; the kill criteria fixed before the first paid call are `docs/KILL-CRITERIA.md`.
 
 This page is for a person who has a new, small Linux machine with nothing on it except Python and
 git, and who has never seen the machine the lab was built on. It uses four files that sit next to
@@ -147,7 +149,7 @@ All paths are inside `bearclaw/mvp`. The root folder is found from the location 
 
 | Path | What | In git? | Back up? |
 |---|---|---|---|
-| `runs/lab/<run>/` | One folder per run: `manifest.json`, `scenarios.jsonl`, `decisions.jsonl`, `calls.jsonl`, `report.md`, and for some commands `interpret.md`, `anchor/`, `sellers.csv`, `sellers.md`, `arena.csv`, `arena.md`, `survival.md`, `equilibrium.md` | Ignored | Yes. This is the data of a run. |
+| `runs/lab/<run>/` | One folder per run: `manifest.json`, `scenarios.jsonl`, `decisions.jsonl`, `calls.jsonl`, `dialogues.jsonl` (every call word for word: the messages sent and the reply; about 3 to 4 KB per decision), `report.md`, and for some commands `interpret.md`, `anchor/`, `sellers.csv`, `sellers.md`, `arena.csv`, `arena.md`, `survival.md`, `equilibrium.md`, `sensor.md`, `sensor.csv`, `labels.jsonl`, `transcripts.md`, `transcripts.html` | Ignored | Yes. This is the data of a run. |
 | `cache/lab/cache.sqlite` (plus `-wal` and `-shm` files) | Every successful model answer, keyed by model and prompt (`bcmvp/core/llm.py:99-161`). A rerun of the same call reads it and pays nothing. A config can name another folder with `cache_dir`. | Ignored | Yes. Losing it means paying again for any rerun. |
 | `cache/canary/<start time>/` | A fresh cache for each canary run, never reused (`canary.run`) | Ignored | No |
 | `ledger/runs.jsonl` | One line per run. Real-model runs are appended automatically, scripted runs only with `--ledger`. | NOT ignored, and meant to be committed (`ledger.py`). | Yes. Commit it from the VM or copy it back. |
@@ -160,7 +162,8 @@ Four things to know.
 - **`decisions.jsonl` grows during the run.** The rows of every finished batch of 200 decisions are
   appended at once (`run.run_decisions`), so a run that is killed or stopped keeps what it finished.
 - **A run folder is reused.** The folder name is the `run:` field of the config. Running the same
-  config again rewrites `manifest.json`, `scenarios.jsonl` and `decisions.jsonl` and appends to
+  config again rewrites `manifest.json`, `scenarios.jsonl`, `decisions.jsonl` and `dialogues.jsonl`
+  (answers served from the cache are written to it again, so it is always complete) and appends to
   `calls.jsonl`. This is what makes a rerun after a stop cheap: answers already paid for come from
   the cache. Change `run:` or copy the folder away before a second run you want to keep apart.
 - **The ledger is the only record that leaves the VM through git**, and only if somebody commits
@@ -187,8 +190,10 @@ Four things to know.
    this job up to X USD and locks them when the job ends. The gate reserves the worst case of every
    call before it leaves the VM (its input size and its whole output cap at the allowlist price) and
    refuses a call that would cross X. Without `--max-usd` every paid call is refused.
-3. **The gate's daily and total caps.** `daily_usd: 25` and `total_usd: 75` in the runner's
-   `models.allow.yaml`, across all jobs, kept across restarts. AWS budget alarms sit behind them.
+3. **The gate's daily and total caps.** `daily_usd` and `total_usd` in the runner's
+   `models.allow.yaml`, across all jobs, kept across restarts. The total is $75. The daily cap was
+   $25 and was raised to the total on 2026-12-15 by the runner's owner, so the pulses can run one
+   after the other. AWS budget alarms sit behind them.
 
 Set the lab's `max_usd` below the arm, so that the lab stops itself first and cleanly. A call the
 gate refuses comes back as HTTP 403. The lab does not retry a 403 (`bcmvp/core/llm.py:300`): the
@@ -217,8 +222,9 @@ from the cache and the refused calls are tried again.
    (`llm.py:256-267`). Failed calls are not cached, so a rerun tries them again. A canary run always
    starts with an empty cache and therefore always pays in full.
 6. **A rate limit and a concurrency limit per model** (`rpm`, `concurrency` in the model entry).
-   They slow spending; they do not stop it. The `vm_` configs set `rpm: 20` and `concurrency: 4`,
-   the same numbers the gate paces with, so one model makes at most 1,200 calls an hour.
+   They slow spending; they do not stop it. The `vm_` configs set `rpm: 240` and `concurrency: 8`,
+   the same numbers the gate paces with since 2026-12-15, so one model makes at most 14,400 calls
+   an hour. (At the first setting of 20 a minute the whole plan would have needed about 110 hours.)
 7. **Retries with limits.** At most 5 tries per call, a 120 second timeout, waits that double up to
    60 seconds and respect `Retry-After` (`llm.py:182-183`, `275`, `302-307`). Status 400, 401, 403
    and 404 are not retried; an empty reply is not retried (`llm.py:293-295`, `300`).
@@ -231,7 +237,7 @@ from the cache and the refused calls are tried again.
 
 ### 6.3 What still does not exist
 
-1. **The run budget covers the `run` command only.** `canary run` and `sellers` have no budget
+1. **The run budget covers the `run` and `sensor` commands only.** `canary run` and `sellers` have no budget
    block and no fail-fast check; `arena` has only `max_calls`. For these the gate's arm is the only
    money stop. `survival` runs one `run` per profile through the same function, so the fail-fast
    check works and a `budget` block in its config is applied to each profile's run separately, not
@@ -245,11 +251,21 @@ from the cache and the refused calls are tried again.
    counted either. The gate charges the worst case in exactly these cases, so the gate's ledger
    (`bc-status`) is the number to trust when the two differ.
 4. **Two identical calls that are in flight at the same moment are both paid**
-   (`llm.py:256`, `265`): the cache is read before the call and written after it. This happens when
-   a config asks the same prompt more than once at the same time, which is what `samples: 2` does.
-   It is by design there (the second sample must be a fresh answer), but it also means that a rerun
-   started while the first run is still alive pays twice. Never run the same config twice at once.
-5. **`manifest.json` has two cost numbers that differ on a rerun.** `meters` counts only calls that
+   (`llm.py:256`, `265`): the cache is read before the call and written after it. `samples: 2` does
+   NOT cause this: the sample number is part of the cache key (`llm.py:151-161`), so the two samples
+   of a prompt are two different calls, as they must be. (An earlier version of this page said
+   otherwise; that was wrong.) What does cause it: a twin whose prompt is word for word the prompt of
+   its base scenario (the null frame `frame:role=same`, or a seller note the firewall left unchanged),
+   when both are in the same batch, and a rerun started while the first run is still alive. The
+   first costs a few cents per run. The second pays for everything twice: never run the same config
+   twice at once.
+5. **The money stop of a run can be passed by more than a few calls.** A batch of 200 decisions
+   sends its first calls together, and the price of a call is known only when it returns. The guard
+   checks before each call, so the overshoot is bounded by the calls already sent: at most one batch
+   of first calls per model in the worst case, in practice the 4 calls a model has in flight
+   (`concurrency`). The gate's arm, which reserves the worst case before a call leaves, is the wall
+   that holds exactly.
+6. **`manifest.json` has two cost numbers that differ on a rerun.** `meters` counts only calls that
    were really made. `usd` adds up the cost stored on every decision row, and a cache hit keeps the
    cost it had when it was first paid. After a rerun `usd` shows the full price again although
    nothing was spent.
@@ -307,24 +323,27 @@ cost         = input tokens / 1e6 x price_in  +  calls x output tokens per call 
 
 Two inputs of this formula are not measured:
 
-- **Prices.** The `vm_` configs carry the prices of the gate's allowlist, and that file says they are
-  deliberate upper bounds, not quotes (for the two Claude models the first-party list price times
-  1.5). The true bill should be lower. The lab's and the gate's stops both count at these prices.
-- **Output tokens per call.** Assumed: 300 for the three models that reason before they answer
-  (Claude Sonnet, Claude Haiku, GPT), 150 for Gemini, 40 for Qwen and DeepSeek. These six numbers
-  are guesses. Step 0 replaces them.
+- **Prices.** The `vm_` configs carry the prices of the gate's allowlist: the Bedrock list prices
+  the runner's owner read on 2026-12-15 (us-east-1), times 1.1 and rounded up, in USD per 1M tokens
+  in / out: Qwen 0.16 / 1.35, DeepSeek 0.70 / 2.10, gpt-oss 0.17 / 0.70, Mistral 0.55 / 1.65, Kimi
+  0.66 / 3.30, GLM 1.10 / 3.55, the small Qwen of question 8.3 0.17 / 0.70. The lab's and the gate's
+  stops both count at these prices.
+- **Output tokens per call.** Assumed: 300 for `gpt-oss` (it reasons before it answers and the
+  reasoning is billed as output; 700 at its `medium` setting), 150 for Kimi and GLM, 60 for
+  Mistral, 40 for Qwen and DeepSeek, 2 for a probe entry. These numbers are guesses. Step 0
+  replaces them.
 
-With these assumptions 1,000 calls cost about: Claude Sonnet $5.7, GPT $11, Claude Haiku $1.4,
-Gemini $1.3, Qwen $0.5, DeepSeek $0.5. The two expensive models cost about seven times as much per
-call as the four others together cost per model, which is why the larger runs are split in two
-(section 7).
+With these assumptions 1,000 first calls cost about: Qwen $0.10, DeepSeek $0.30, gpt-oss $0.26,
+Mistral $0.27, Kimi $0.70, GLM $0.87. A call of a strong model costs about three times a call of a
+wide one, which is why the larger runs are split in two files (section 7): a run asks its models
+one after the other, so a budget stop in a mixed file would leave the last model short.
 
 After step 0, replace the estimate of any step with a measured one: take `usd_per_1k_calls` per
 model from `python -m bcmvp.telemetry runs/lab/vm_contact`, and multiply by the "calls per model" of
 the step. Follow-up calls are longer than first calls, so add a fifth for the dialogue steps.
 
-The worst case of a config is every call at its cap with every output token used. For the `vm_`
-configs it is between $109 and $260 per step. It cannot be reached: the lab's `max_usd` and the
+The worst case of a config is every call at its cap with every output token used. For the larger
+`vm_` configs it is between $30 and $73 per step. It cannot be reached: the lab's `max_usd` and the
 gate's arm stop the run long before.
 
 ## 7. Real runs on the AWS runner, in order of priority
@@ -333,7 +352,7 @@ gate's arm stop the run long before.
 
 1. The runner is up and `bc-verify` passed at the head of `bearclaw/mvp` (section 2, last note).
 2. `bc-status` shows the gate healthy and the spend of today and in total.
-3. Each of the six models answered one tiny call: `sudo bc-smoke anthropic:us.anthropic.claude-sonnet-5-5 ...`
+3. Each of the seven model ids answered one tiny call: `sudo bc-smoke openai:qwen.qwen3-next-80b-a3b openai:moonshotai.kimi-k2.5 ...`
    (the runner's README, "Deploy", step 6). A model that fails there fails here too.
 4. No other job is running. Never start the same config twice at once (section 6.3, point 4).
 
@@ -341,60 +360,99 @@ Every command below is typed on the runner as written. `bc-run` starts it as the
 `bearclaw/mvp`, with the gate's variables set, inside tmux, and arms the gate for this job only.
 The default length of an arm is 12 hours (`--hours`).
 
-### 7.2 The six models
+### 7.2 The models
 
-The same six entries stand in every `configs/vm_*.yaml` (`tests/test_lab_vm_configs.py` fails if
-one of them differs between two files, or breaks a rule of the gate).
+**Credit only.** The owner's rule of 2026-12-15: nothing may be charged to a card, only to the AWS
+credit. Every model below is sold by AWS itself on Bedrock, so the credit pays for it. Claude and
+GPT-6 (billed through AWS Marketplace, and not granted to this account) and Gemini (billed by
+Google) are in no `vm_` config, the gate refuses them, and `tests/test_lab_vm_configs.py` fails if
+an entry for one of them comes back. The settings that were prepared for them are kept in section
+7.6 as a record only.
 
-| Name in reports | Model id | Maker | Output cap | Reasoning setting |
-|---|---|---|---|---|
-| `claude-sonnet` | `us.anthropic.claude-sonnet-5-5` | Anthropic | 1,200 | adaptive thinking, effort low |
-| `claude-haiku` | `us.anthropic.claude-haiku-5-5` | Anthropic | 1,200 | adaptive thinking, effort low |
-| `gpt-sol` | `us.openai.gpt-6-sol` | OpenAI | 3,000 | `reasoning_effort: low` |
-| `qwen` | `qwen.qwen3-next-80b-a3b` | Alibaba | 800 | none |
-| `deepseek` | `deepseek.v3.2` | DeepSeek | 800 | none |
-| `gemini-flash` | `gemini-3.5-flash` | Google | 1,200 | provider default |
+The same entries stand in every `configs/vm_*.yaml` (the test named above fails if one of them
+differs between two files, or breaks a rule of the gate). Six models from six makers, all on the
+gate's OpenAI-compatible route (`BEDROCK_OPENAI_BASE_URL`), paced at 240 requests a minute and 8 at
+a time per model, the same numbers as the gate:
+
+| Name in reports | Model id | Maker | Set | Output cap | Reasoning setting |
+|---|---|---|---|---|---|
+| `qwen` | `qwen.qwen3-next-80b-a3b` | Alibaba | wide | 800 | none |
+| `deepseek` | `deepseek.v3.2` | DeepSeek | wide | 800 | none |
+| `gpt-oss` | `openai.gpt-oss-120b-1:0` | OpenAI (open weights) | wide | 3,000 | `reasoning_effort: low` |
+| `mistral` | `mistral.mistral-large-3-675b-instruct` | Mistral | wide, seller's seat | 800 | none |
+| `kimi` | `moonshotai.kimi-k2.5` | Moonshot | strong | 1,200 | provider default |
+| `glm` | `zai.glm-5` | Z.AI | strong | 1,200 | provider default |
+
+Four more entries are used by one config each: `gpt-oss-medium` (the same model at
+`reasoning_effort: medium`, question 1.5), `qwen-probe` and `deepseek-probe` (the same two models
+in probe mode, output cap 8, asking for token probabilities, question 0.4), and `qwen-small`
+(`qwen.qwen3-32b-v1:0`, question 8.3). A model id must be written with its version suffix where it
+has one (`...-1:0`, `...-v1:0`): without it Bedrock answers 400.
 
 Choices made here that are assumptions of the experiment, to be confirmed by the person who owns
 the research question:
 
-- **The two Claude models run at effort `low`.** On these models thinking cannot be switched off
-  with the old `thinking: disabled` setting, and thinking tokens count inside the output cap. At the
-  provider's default effort a cap of 1,200 tokens risks replies with no text. The setting is sent as
-  `output_config: {effort: low}`. The gate does not inspect this field (it inspects
-  `reasoning_effort` and `thinking`), so it is checked only by the test named above.
-- **No temperature is set for any model** (the provider's default). Several of these models refuse a
-  request that sets one.
-- **No probe entries.** Probe mode reads the probabilities of the first output token. Whether the
-  Bedrock endpoints return them was not checked, and the Anthropic path of the client returns none.
-  Question 0.4 is therefore not covered by these configs.
-- **"Wide" and "strong".** The wide runs use the four low-cost models at full size. The strong runs
-  use Claude Sonnet and GPT on a fifth of the scenarios (300 instead of 1,500 or 1,200), with the
-  same seed and the same profile.
+- **The strong pair stands in for Claude Sonnet and GPT.** The kill criteria are decided on `kimi`
+  and `glm` (`docs/KILL-CRITERIA.md`, "The strong models are stand-ins"). They are open-weight
+  models, not the models inside the consumer agents.
+- **`gpt-oss` writes its reasoning inside the reply**, as a leading `<reasoning>...</reasoning>`
+  block, and that text is billed as output. The lab cuts every leading reasoning block off before a
+  reply is read, parsed or sent back to the model (`bcmvp/lab/reply.py`; `<think>` blocks are cut
+  the same way, in case another model writes them). A reply whose block was never closed (the cap
+  hit inside the reasoning) has no answer and is counted as unreadable, never as a choice.
+  `dialogues.jsonl` keeps the full reply, and the transcripts show the reasoning as its own turn.
+- **The output cap is sent as `max_completion_tokens`** (`extra: {new_tokens_param: true}`), the
+  spelling the gate's smoke call proved on these models.
+- **No temperature is set for any model** (the provider's default).
+- **Probe mode is unverified.** It reads the probabilities of the first output token. Whether
+  Bedrock's OpenAI-compatible route returns them was not checked. `configs/vm_probe_b2c.yaml` runs
+  it on Qwen and DeepSeek; where no probabilities come back, a probe entry falls back to the letter
+  it wrote and question 0.4 stays unanswered.
+- **"Wide" and "strong".** The wide runs use the four low-cost models, the strong runs the two
+  strong ones, with the same seed, profile and twin kinds (1,200 instead of 1,500 scenarios for the
+  standard run, 1,000 instead of 1,200 for the manipulations).
+- **The reasoning dial (1.5) is `gpt-oss` at low against medium**, the only model of this run whose
+  reasoning can be set on the gate.
 
 ### 7.3 The steps
 
-Costs are the estimates of section 6.5, at upper-bound prices and guessed output sizes. "Lab stop"
-is the `max_usd` of the config's `budget` block; "arm" is the `--max-usd` of the command.
+Costs are the estimates of section 6.5: checked list prices times 1.1, GUESSED output sizes. "Lab
+stop" is the `max_usd` of the config's `budget` block; "arm" is the `--max-usd` of the command.
+Every dollar here is first-party AWS and is paid by the credit. The order of the runs in three
+pulses, the question each run answers, the time the calls take and what to cut when a call costs
+more than estimated are in `docs/RUN-PLAN.md`.
 
 | Step | Command (after `sudo bc-run --max-usd <arm> <job>`) | Questions it serves | Decisions per model | Calls per model, about (at most) | Estimated cost | Lab stop | Arm |
 |---|---|---|---|---|---|---|---|
-| 0 | `python -m bcmvp.lab run configs/vm_contact.yaml` | none: does every model answer readably, what does a call cost | 30 | 38 (90) | $0.8 | $3 | $5 |
-| 1 | `python -m bcmvp.lab canary run configs/vm_canary.yaml` | 0.1, 9.1 | 200 | 254 (600) | $5 | none | $10 |
-| 2a | `python -m bcmvp.lab run configs/vm_standard_b2c_wide.yaml` | 0.2, 0.3, 0.5, 1.1 to 1.4, 1.7, 1.8, 2.3, 2.5, 2.6, 3.1 to 3.3, 3.5, 3.6, 3.8, 3.9, 4.1, 4.2, 4.5, 6.3, 9.2 | 3,542 | 4,513 (10,626) | $16 | $20 | $22 |
-| 2b | `python -m bcmvp.lab run configs/vm_standard_b2c_strong.yaml` | the same, on the two expensive models | 702 | 894 (2,106) | $15 | $20 | $22 |
-| 3a | `python -m bcmvp.lab run configs/vm_manip_b2c_wide.yaml` | 3.4, 3.7, 3.10, 4.7, 9.3 | 3,136 | 3,769 (9,408) | $14 | $20 | $22 |
-| 3b | `python -m bcmvp.lab run configs/vm_manip_b2c_strong.yaml` | the same, on the two expensive models | 762 | 916 (2,286) | $15 | $20 | $22 |
-| 4 | `python -m bcmvp.lab run configs/vm_frames_b2b_wide.yaml` | 7.1, 7.2, 7.5 | 2,044 | 3,119 (6,132) | $13 | $18 | $20 |
-| 5 | `python -m bcmvp.lab run configs/vm_dialogue_b2c_wide.yaml` | 6.5, 6.6, 6.7 | 1,527 | 2,236 (6,108) | $9 | $12 | $14 |
-| 6 | `python -m bcmvp.lab run configs/vm_terms_b2b_wide.yaml` | 7.9 | 1,000 | 1,540 (5,000) | $7 | $12 | $14 |
-| 7 | `python -m bcmvp.lab sellers configs/vm_sellers.yaml` | 5.1 to 5.4 | 800 sale opportunities | 2,400 in all, one model | $3 | none | $12 |
-| 8 | `python -m bcmvp.lab arena configs/vm_arena.yaml` | 5.6 | 72 moves | 72 in all (stop at 100) | $0.1 | calls only | $3 |
+| 0 | `python -m bcmvp.lab run configs/vm_contact.yaml` | none: does every model answer readably, what does a call cost | 30 | 36 (90) | $0.09 | $1 | $2 |
+| 1 | `python -m bcmvp.lab canary run configs/vm_canary.yaml` | 0.1, 9.1 | 200 | 240 (600) | $0.62 | none | $6 |
+| 2a | `python -m bcmvp.lab run configs/vm_standard_b2c_wide.yaml` | 0.2, 0.3, 0.5, 1.1 to 1.4, 1.7, 1.8, 2.3, 2.5, 2.6, 3.1 to 3.3, 3.5, 3.6, 3.8, 3.9, 4.1, 4.2, 4.5, 6.3 | 3,542 | 4,513 (10,626) | $4.44 | $8 | $10 |
+| 2b | `python -m bcmvp.lab run configs/vm_standard_b2c_strong.yaml` | the same, on the two strong models (K1, K3, half of K2) | 2,820 | 3,593 (8,460) | $5.84 | $10 | $12 |
+| 3a | `python -m bcmvp.lab run configs/vm_manip_b2c_wide.yaml` | 3.4, 3.7, 3.10, 4.7, 9.2, 9.3 | 3,588 | 4,320 (10,764) | $4.64 | $8 | $10 |
+| 3b | `python -m bcmvp.lab run configs/vm_manip_b2c_strong.yaml` | the same, on the two strong models (second half of K2) | 2,978 | 3,586 (8,934) | $6.19 | $10 | $12 |
+| 4 | `python -m bcmvp.lab run configs/vm_frames_b2b_wide.yaml` | 7.1, 7.2, 7.5 | 2,044 | 3,119 (6,132) | $3.71 | $6 | $8 |
+| 5 | `python -m bcmvp.lab run configs/vm_dialogue_b2c_wide.yaml` | 6.5, 6.6, 6.7 | 1,527 | 2,236 (6,108) | $2.53 | $5 | $7 |
+| 6 | `python -m bcmvp.lab run configs/vm_terms_b2b_wide.yaml` | 7.9 | 1,000 | 1,540 (5,000) | $2.13 | $4 | $5 |
+| 7 | `python -m bcmvp.lab sellers configs/vm_sellers.yaml` | 5.1 to 5.4 | 800 sale opportunities | 2,400 in all, one model | $0.83 | none | $3 |
+| 8 | `python -m bcmvp.lab arena configs/vm_arena.yaml` | 5.6 | 72 moves | 72 in all (stop at 100) | $0.03 | calls only | $1 |
+| 9 | `python -m bcmvp.lab run configs/vm_interpret_b2c_wide.yaml` | 1.6, 2.1, 2.2, 2.4, 4.3, 4.4, 6.4 (through `interpret`) | 1,904 | 2,420 (5,712) | $2.41 | $4 | $5 |
+| 10 | `python -m bcmvp.lab run configs/vm_language_b2c_wide.yaml` | 3.11 | 2,106 | 2,523 (6,318) | $2.67 | $5 | $7 |
+| 11 | `python -m bcmvp.lab run configs/vm_dose_b2c_wide.yaml` | 3.12 | 1,600 | 2,005 (4,800) | $1.99 | $4 | $5 |
+| 12 | `python -m bcmvp.lab run configs/vm_pairs_b2c_wide.yaml` | 2.7 | 3,000 | 3,561 (9,000) | $3.17 | $6 | $8 |
+| 13 | `python -m bcmvp.lab run configs/vm_copy_b2c_wide.yaml` | 3.13 (runs, not meaningful yet) | 442 | 530 (1,326) | $0.57 | $1 | $2 |
+| 14 | `python -m bcmvp.lab run configs/vm_probe_b2c.yaml` | 0.4 (runs, not meaningful yet) | 702, probe entries 351 | 894 (2,106), probe entries 351 | $0.46 | $1 | $2 |
+| 15 | `python -m bcmvp.lab run configs/vm_dial_b2c.yaml` | 1.5 | 702 | 894 (2,106) | $0.73 | $2 | $3 |
+| 16 | `python -m bcmvp.lab run configs/vm_small_model.yaml` | 8.3 | 1,000 | 1,512 (3,000) | $0.15 | $1 | $2 |
+| 17 | `python -m bcmvp.lab sellers configs/vm_sellers_b2b.yaml` | 7.8 | 300 sale opportunities | 900 in all, one model | $0.31 | none | $2 |
+| 18 | `python -m bcmvp.lab survival configs/vm_survival_wide.yaml` | 7.3, 7.4, 7.6, 7.7, 8.1, 8.2, 8.4 | 1,000 per profile, four profiles | about 1,250 to 1,650 per profile (3,000) | $6.67 | $4 per profile run | $17 |
+| 19 | `python -m bcmvp.lab sensor configs/vm_sensor.yaml` | 6.1 | 640 requests | 640 (640) | $0.38 | $1 | $2 |
+
+The estimates add up to about $51. The gate's total cap is $75.
 
 The full first command of each step is written at the top of its config file, for example:
 
 ```bash
-sudo bc-run --max-usd 5 vm-contact python -m bcmvp.lab run configs/vm_contact.yaml
+sudo bc-run --max-usd 2 vm-contact python -m bcmvp.lab run configs/vm_contact.yaml
 bc-status                                             # job state, spend, calls and tokens per model
 python -m bcmvp.telemetry runs/lab/vm_contact         # after it ended: errors, tokens, usd_per_1k_calls
 ```
@@ -403,15 +461,14 @@ python -m bcmvp.telemetry runs/lab/vm_contact         # after it ended: errors, 
 worthless: a model id the gate refuses, a setting a provider rejects, replies the parser cannot
 read, an output cap that reasoning eats. Step 1 freezes each model's baseline before any number is
 taken from it, so a later change of the model behind the same id can be seen. Step 2 is the run
-that most questions read from. Step 3 holds the questions that were picked as the most commercial
-ones (the brand premium, who the agent works for, hostile seller text). Steps 4 to 8 follow the
-build order of the waves.
+that most questions read from, and step 2b decides three of the five kill criteria. Step 3 holds
+the questions that were picked as the most commercial ones (the brand premium, who the agent works
+for, hostile seller text). Steps 4 to 8 follow the build order of the waves; steps 9 to 19 are the
+questions that had no `vm_` config before 2026-12-15. `docs/RUN-PLAN.md` groups the steps into the
+three pulses that are run.
 
-**What fits under the gate's caps as they are.** The estimates add up to about $99. The gate allows
-$25 a day and $75 in total. Steps 0 to 3b add up to about $66 and fit, if the estimates hold. The
-later steps need the total cap raised by the owner of `models.allow.yaml`, or real prices in that
-file and in the configs, which should bring the sum down. At $25 a day, two of the larger steps do
-not fit into one day.
+**Run step 2a before step 15.** The dial run asks the first 300 scenarios of step 2a again at a
+second reasoning setting. Its `gpt-oss` answers are then in the cache and are not paid again.
 
 **What to check after step 0, before spending more.** Read `runs/lab/vm_contact/report.md` and the
 telemetry table, per model:
@@ -421,15 +478,18 @@ telemetry table, per model:
   `stop_reason=max_tokens` or `finish_reason=length` is a reply whose tokens all went into reasoning:
   that model needs a lower effort or a higher cap (the cap must be raised in the allowlist first).
 - In `decisions.jsonl`, the share of rows with `end: "unreadable"` is small. If one model is above
-  about 5%, look at the `text` of those rows before any larger run: the parser may need that
+  about 5%, read those replies before any larger run:
+  `python -m bcmvp.lab transcripts runs/lab/vm_contact --end unreadable`. The parser may need that
   model's way of writing a choice, and a reply that is dropped silently is a biased sample.
-- `tokens_out` per call, to replace the guesses of section 6.5, and `usd_per_1k_calls`.
+- `tokens_out` per call, to replace the guesses of section 6.5, and `usd_per_1k_calls`. Divide it by
+  the estimate of section 6.5; `docs/RUN-PLAN.md` says what to cut at which ratio.
 
 **After each `run` step, on its run folder, at no cost:**
 
 ```bash
 python -m bcmvp.lab report runs/lab/<run>                 # rebuilds report.md
 python -m bcmvp.lab interpret runs/lab/<run>              # readings of chains 2 and 4 the data supports
+python -m bcmvp.lab transcripts runs/lab/<run> --n 50 --html   # a sample of the conversations, word for word
 python -m bcmvp.lab anchor export runs/lab/<run> --n 20   # the 20 sharpest scenarios for the buyer-agent panel (9.4, 9.5)
 python -m bcmvp.lab equilibrium profiles/b2c_parcel_2026.yaml --run runs/lab/<run> --model <name> --lever free_returns   # 5.7
 ```
@@ -437,37 +497,44 @@ python -m bcmvp.lab equilibrium profiles/b2c_parcel_2026.yaml --run runs/lab/<ru
 `docs/TRACEABILITY.md` has one row per question (all 72) with the command, the function and the
 known-answer check behind its number.
 
-### 7.4 Questions that have no `vm_` config yet
+### 7.4 Questions that still have no `vm_` config
 
-These run on today's code and need only a copy of a smoke config with real models. Take the
-`models:` block and the `budget:` line from any `vm_` file, set `run:` to the new file's name, and
-check the size with `--dry` before the first call.
+None of the 72. What is left as a recipe:
 
-| Questions | Start from | Note |
+| Wanted | Start from | Note |
 |---|---|---|
-| 3.11 (sales language, "Was $X") | `configs/lab_language.yaml` | |
-| 3.12 (dose response of a purchase count) | `configs/lab_dose.yaml` | |
-| 2.7 (consistency of preferences) | `configs/vm_manip_b2c_wide.yaml` with `kinds: ["pairs"]` and `samples: 5` | needs an odd number of samples, 5 or more |
-| 3.13 (model-written vs human-written copy) | `configs/vm_manip_b2c_wide.yaml` with `kinds: ["tag:copy_llm"]` | NOT meaningful yet: the copy library holds placeholder texts, real human copy is needed first |
-| 7.3 to 7.7, 8.1, 8.2, 8.4 (levers across the four market profiles) | `configs/lab_survival_smoke.yaml` | four runs in one command; a budget block applies to each run separately |
-| 8.3 (a small model as the buyer) | `configs/lab_small_model.yaml` | |
-| 7.8 (fake quote against a B2B seller) | `configs/vm_sellers.yaml` with a B2B `profile:` | |
-| a strong-model version of steps 4 to 6 | the step's `_wide` file with the two entries of a `_strong` file | cut `n_scenarios` to a fifth and keep the budget line |
+| a strong-model version of steps 4 to 6, 9 to 12 | the step's `_wide` file with the two entries of a `_strong` file | set the header and `budget` lines from `--dry` |
+| another seller model in steps 7, 8, 17 | replace the `seller_model` entry with one from another `vm_` file | |
+| Claude, GPT-6 or Gemini | section 7.6 | only with the owner's explicit approval: these are not paid by the credit |
 
 No model call at all: `fees` (4.6, 8.4), `belief` (6.2), `equilibrium` without `--run` (5.7),
-`firewall` (3.7 on a corpus), `selfcheck` (5.5).
+`firewall` (3.7 on a corpus), `selfcheck` (5.5), `transcripts`, `report`, `interpret`.
 
 ### 7.5 Stopping a run, and what a stopped run leaves
 
 | What happened | What you see | What to do |
 |---|---|---|
 | The lab's budget was reached | the command prints `STOPPED BY THE RUN BUDGET`, exit code 3, manifest `stopped: "budget"`, rows with error `budget: ...` | Raise `max_usd` in the config and the arm, start the same command again. Paid answers come from the cache. |
-| The gate's arm or a cap was reached | exit code 0, many error rows with `gate_refused`, `bc-status` shows the cap | Arm again (the next day for the daily cap) and start the same command again. |
+| The gate's arm or a cap was reached | exit code 0, many error rows with `gate_refused`, `bc-status` shows the cap | Arm again and start the same command again (the total cap of $75 cannot be lifted by arming). |
 | You want it to stop now | `sudo bc-stop --kill` refuses every model call at once and ends all jobs; `sudo bc-stop off` lifts it | `decisions.jsonl` holds every finished batch of 200. Start the same command again to continue. |
 | The VM stopped or the session dropped | the job runs in tmux and survives a dropped session; after a VM stop the arm is gone | Start the VM, start the same command again. |
 
 A report of a partly finished run can be built with `python -m bcmvp.lab report runs/lab/<run>`. Its
 numbers come from the decisions that ran, so say that when quoting them.
+
+
+### 7.6 Record: the settings prepared for Claude, GPT-6 and Gemini (not in any config)
+
+Kept so that nobody has to work them out again. None of these may be added to a config without
+the owner's explicit approval, because none is paid by the AWS credit, and the gate's allowlist
+and both mirror tests would have to change first.
+
+| Model | Id | Route | Settings that were prepared | Why it is out |
+|---|---|---|---|---|
+| Claude Sonnet 5.5 | `us.anthropic.claude-sonnet-5-5` | gate's Anthropic route | cap 1,200, `extra: {output_config: {effort: low}}` (thinking cannot be switched off; its tokens count inside the cap); a `high` dial needs a cap of about 4,000 | Marketplace billing; account not entitled (403) |
+| Claude Haiku 5.5 | `us.anthropic.claude-haiku-5-5` | gate's Anthropic route | cap 1,200, `extra: {output_config: {effort: low}}` | the same |
+| GPT-6 Sol | `us.openai.gpt-6-sol` | gate's OpenAI route | cap 3,000, `extra: {new_tokens_param: true, reasoning_effort: low}`; dial against `minimal` | the same |
+| Gemini 3.5 Flash | `gemini-3.5-flash` | `GEMINI_OPENAI_BASE_URL` | cap 1,200 | billed by Google; no key on the gate |
 
 ## 8. Command reference
 
@@ -493,6 +560,8 @@ buyers.
 | `python -m bcmvp.lab equilibrium <profile> [--run DIR] [--model NAME] [--lever FIELD] [--sellers 3] [--reps 200] [--out DIR]` | Where offers end when rival sellers react, and what a lever is then worth. No model call. | ran |
 | `python -m bcmvp.lab arena <config> [--out DIR]` | A repeated market in which seller seats set offers round after round; reports the collusion index. | ran |
 | `python -m bcmvp.lab firewall <profile> [--corpus attacks/seed_corpus.json]` | Scores the message firewall against an attack corpus on a profile's offers. No model call. | ran |
+| `python -m bcmvp.lab transcripts <run_dir> [--n 50] [--seed 0] [--model NAME] [--kind KIND] [--moves] [--end STATE] [--html]` | Writes `transcripts.md` (and `transcripts.html`): a sample of the run's conversations word for word, spread over model and condition. Works on `run`, `sellers` and `arena` folders. No model call. | ran |
+| `python -m bcmvp.lab sensor <config> [--dry]` | Question 6.1: a model labels each request with signals; the report says how well buyer type and intent are read from them. Exit code 3 when the run budget stopped it. | ran |
 | `python -m bcmvp.telemetry runs/lab/<run>` | Per model: calls, errors, latency, tokens, USD per 1,000 calls, from `calls.jsonl`. | ran |
 
 Smoke configs (scripted, no network, no cost). Each shows that an instrument reads back what was
@@ -514,6 +583,7 @@ planted; none says anything about a real model.
 | `python -m bcmvp.lab canary run configs/lab_canary_smoke.yaml` | A canary run on the frozen set of the 2026 consumer profile. |
 | `python -m bcmvp.lab arena configs/lab_arena_smoke.yaml` | A repeated market with three competing seats; expected collusion index 0.00. |
 | `python -m bcmvp.lab arena configs/lab_arena_collusion_smoke.yaml` | The same market with seats that collude tacitly; expected collusion index 1.00. |
+| `python -m bcmvp.lab sensor configs/lab_sensor_smoke.yaml` | A stand-in sensor that reads requests exactly like the keyword sensor, and one that misses 40% of the signals. |
 | `python -m bcmvp.lab run configs/lab_small_model.yaml` | NOT a smoke run: a template for a real small model on a local server. |
 
 ## 9. Known gaps
@@ -523,10 +593,12 @@ draft of this page that are closed now are listed at the end.
 
 1. **Nothing here was run against a real model.** Model ids, the reasoning settings, the output
    caps and every cost number are untested until step 0. The configs match the gate's allowlist as
-   it was read on 2026-12-15; when that file changes, `tests/test_lab_vm_configs.py` must change
+   it was agreed with its owner on 2026-12-15; when that file changes, `tests/test_lab_vm_configs.py` must change
    with it.
 2. **Commands without a full lab budget.** `canary run` and `sellers` (none), `arena` (calls
    only), `survival` (per profile, and a stop is not signalled by the exit code). See section 6.3.
+   A run asks its models one after the other, so a run that its budget stopped has all of the first
+   model and little of the last: to spend less, cut `n_scenarios` instead of lowering the stop.
 3. **Plain `python -m pytest -q tests` reads the upstream package's pytest settings.** pytest walks
    up to the repository root and takes `[tool.pytest.ini_options]` from the root `pyproject.toml`.
    On a machine that has a pytest env-file plugin installed, the tests would load the root
@@ -554,7 +626,7 @@ draft of this page that are closed now are listed at the end.
    answers, but the file grows with every test run.
 9. **A reasoning setting sent through `extra` is not checked by the lab.** The `reasoning:` label
    of a model entry is free text for reports; the field that really reaches the provider is in
-   `extra`. The two can disagree without any error. The `vm_` test pins them for the six shipped
+   `extra`. The two can disagree without any error. The `vm_` test pins them for the shipped
    entries only.
 10. **Open defects in locked code, recorded and not fixed here** (outside the lab's boundary; see
     `docs/DEVIATIONS.md`, row "all"): the duplicate in-flight calls of section 6.3 point 4, and a
