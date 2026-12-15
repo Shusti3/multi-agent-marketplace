@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Unattended rest of the lab run plan (docs/RUN-PLAN.md), started once as root:
+#   sudo systemd-run --unit bc-pipeline --collect /usr/local/sbin/bc-pipeline
+# 1. wait for the running pulse-a job
+# 2. move the VM to LAB_SHA / INFRA_SHA (bc-update) and wait for its verify: stop on FAIL
+# 3. keep a copy of the pulse-A run folders, re-read them from the cache with the new reader (arm 1 USD)
+# 4. anchor export + equilibrium (no money)
+# 5. pulses B and C in ONE bc-run (one arm): every config at once, B first; the arm is what the gate
+#    total cap leaves minus a reserve; each config's own budget block is the inner wall
+#    a watcher kills everything (bc-stop --kill) if a run's recent rows are mostly error / unreadable
+# 6. analysis, gate locked (no arm): interpret, fees, belief, firewall, telemetry, transcripts, answers
+# 7. bc-sync and an S3 object count
+# Progress: /data/logs/pipeline.log and /data/status/pipeline.json. It never stops or deletes anything else;
+# the VM idle-stops 90 min after the last job.
+set -uo pipefail
+LAB_SHA="${LAB_SHA:-7029d59acad711edeb41a2f11dbfd02891d9a944}"
+INFRA_SHA="${INFRA_SHA:?INFRA_SHA}"
+GATE_CEILING="${GATE_CEILING:-70}"   # gate USD the whole lab may reach (the gate cap is 75; EC2 is paid apart)
+MVP=/opt/bearclaw/lab/bearclaw/mvp
+L=/data/logs/pipeline.log
+S=/data/status/pipeline.json
+log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$L"; }
+state() { jq -n --arg step "$1" --arg note "${2:-}" --arg at "$(date -u +%FT%TZ)" '{step:$step, note:$note, at:$at}' > "$S"; log "STEP $1 $2"; }
+running() { runuser -u lab -- tmux has-session -t "$1" 2>/dev/null; }
+wait_job() { while running "$1"; do sleep 30; done; sleep 20; log "job $1: $(jq -c '{state,exit}' /data/jobs/$1.json 2>/dev/null)"; }
+spent_ledger() { curl -fsS http://127.0.0.1:8787/spend | jq -r .total_usd; }
+fail() { state failed "$1"; exit 1; }
+
+state wait-pulse-a
+wait_job pulse-a
+
+state update "lab $LAB_SHA infra $INFRA_SHA"
+t0=$(date -u +%FT%TZ)
+sed -i "s|^BC_INFRA_REF=.*|BC_INFRA_REF=$INFRA_SHA|" /etc/bearclaw.env
+/usr/local/bin/bc-update "$LAB_SHA" >> "$L" 2>&1 || fail "bc-update failed"
+want="${LAB_SHA:0:7}"
+for i in $(seq 1 120); do
+  v=$(cat /data/status/verify.json 2>/dev/null)
+  if [ "$(jq -r .lab_commit <<<"$v")" = "$want" ] && [[ "$(jq -r .at <<<"$v")" > "$t0" ]]; then break; fi
+  sleep 30
+done
+log "verify: $(jq -c . /data/status/verify.json)"
+[ "$(jq -r .lab_commit /data/status/verify.json)" = "$want" ] || fail "verify did not finish on $want"
+[ "$(jq -r .proxy_tests /data/status/verify.json)" = pass ] || fail "proxy tests FAIL"
+[ "$(jq -r .lab_verify /data/status/verify.json)" = pass ] || fail "lab verify FAIL"
+curl -fsS http://127.0.0.1:8787/health >/dev/null || fail "gate down after update"
+
+state reread "copy pulse-A folders to runs/lab_sha1, re-read from cache"
+mkdir -p "$MVP/runs/lab_sha1"
+for r in vm_contact vm_standard_b2c_wide vm_standard_b2c_strong; do
+  [ -d "$MVP/runs/lab_sha1/$r" ] || cp -a "$MVP/runs/lab/$r" "$MVP/runs/lab_sha1/$r"
+done
+chown -R lab:lab "$MVP/runs/lab_sha1"
+/usr/local/bin/bc-run --max-usd 1 --hours 3 reread bash -c \
+  "python -m bcmvp.lab run configs/vm_contact.yaml > /data/logs/rr-contact.out 2>&1; \
+   python -m bcmvp.lab run configs/vm_standard_b2c_wide.yaml > /data/logs/rr-wide.out 2>&1 & \
+   python -m bcmvp.lab run configs/vm_standard_b2c_strong.yaml > /data/logs/rr-strong.out 2>&1 & wait" >> "$L" 2>&1 \
+  || fail "reread did not start"
+wait_job reread
+
+state anchor "panel pack + equilibrium, no money"
+/usr/local/bin/bc-run anchor bash -c \
+  "python -m bcmvp.lab anchor export runs/lab/vm_standard_b2c_strong --n 20 --model kimi > /data/logs/an-anchor.out 2>&1; \
+   python -m bcmvp.lab equilibrium profiles/b2c_parcel_2026.yaml --run runs/lab/vm_standard_b2c_strong --model kimi --lever free_returns > /data/logs/an-eq-kimi.out 2>&1; \
+   python -m bcmvp.lab equilibrium profiles/b2c_parcel_2026.yaml --run runs/lab/vm_standard_b2c_strong --model glm --lever free_returns --out runs/lab/equilibrium_strong_glm > /data/logs/an-eq-glm.out 2>&1" >> "$L" 2>&1
+wait_job anchor
+
+s=$(spent_ledger); s=${s:-0}
+arm=$(python3 -c "print(max(0, round($GATE_CEILING - $s, 2)))")
+state pulse-bc "gate spent $s, arm $arm"
+python3 -c "import sys; sys.exit(0 if $arm >= 20 else 1)" || fail "less than 20 USD left under the ceiling ($arm)"
+c() { echo "python -m bcmvp.lab $1 > /data/logs/bc-$2.out 2>&1"; }
+B="$(c 'run configs/vm_manip_b2c_wide.yaml' manip-wide) & $(c 'run configs/vm_manip_b2c_strong.yaml' manip-strong) & \
+$(c 'run configs/vm_frames_b2b_wide.yaml' frames) & $(c 'run configs/vm_dialogue_b2c_wide.yaml' dialogue) & \
+$(c 'sellers configs/vm_sellers.yaml' sellers) &"
+C="$(c 'run configs/vm_terms_b2b_wide.yaml' terms) & $(c 'arena configs/vm_arena.yaml' arena) & \
+$(c 'run configs/vm_interpret_b2c_wide.yaml' interpret) & $(c 'run configs/vm_language_b2c_wide.yaml' language) & \
+$(c 'run configs/vm_dose_b2c_wide.yaml' dose) & $(c 'run configs/vm_pairs_b2c_wide.yaml' pairs) & \
+$(c 'survival configs/vm_survival_wide.yaml' survival) & $(c 'sensor configs/vm_sensor.yaml' sensor) & \
+$(c 'run configs/vm_small_model.yaml' small) & $(c 'sellers configs/vm_sellers_b2b.yaml' sellers-b2b) & \
+$(c 'run configs/vm_copy_b2c_wide.yaml' copy) & $(c 'run configs/vm_probe_b2c.yaml' probe) & \
+$(c 'run configs/vm_dial_b2c.yaml' dial) &"
+/usr/local/bin/bc-run --max-usd "$arm" --hours 30 pulse-bc bash -c "$B sleep 120; $C wait" >> "$L" 2>&1 \
+  || fail "pulse-bc did not start"
+
+# Watcher: a run whose last 300 rows are 40%+ error or unreadable is burning money on bad data.
+while running pulse-bc; do
+  sleep 300
+  for f in "$MVP"/runs/lab/*/decisions.jsonl; do
+    n=$(wc -l < "$f"); [ "$n" -ge 300 ] || continue
+    bad=$(tail -n 300 "$f" | jq -r '.end // empty' | grep -cE '^(error|unreadable)$')
+    if [ "$bad" -ge 120 ]; then
+      log "SYSTEMIC: $f last 300 rows: $bad error/unreadable: stopping all jobs"
+      /usr/local/bin/bc-stop --kill >> "$L" 2>&1
+      state failed "systemic fault in $(basename "$(dirname "$f")"): $bad of 300 recent rows bad"
+      exit 1
+    fi
+  done
+  log "pulse-bc: gate $(spent_ledger) USD; rows $(cat "$MVP"/runs/lab/*/decisions.jsonl | wc -l)"
+done
+wait_job pulse-bc
+
+state analysis "gate locked, no arm"
+A=/data/jobs/analysis-steps.sh
+cat > "$A" <<'EOF'
+cd /opt/bearclaw/lab/bearclaw/mvp
+o=/data/logs/analysis
+mkdir -p $o
+for d in runs/lab/vm_*/; do
+  r=$(basename "$d")
+  [ -f "$d/decisions.jsonl" ] && python -m bcmvp.lab report "$d" > $o/report-$r.out 2>&1
+  python -m bcmvp.lab transcripts "$d" --n 50 --html > $o/transcripts-$r.out 2>&1
+  python -m bcmvp.telemetry "$d" > $o/telemetry-$r.out 2>&1
+done
+for r in vm_standard_b2c_wide vm_standard_b2c_strong vm_manip_b2c_wide vm_manip_b2c_strong vm_frames_b2b_wide \
+         vm_dialogue_b2c_wide vm_terms_b2b_wide vm_interpret_b2c_wide vm_language_b2c_wide vm_dose_b2c_wide \
+         vm_pairs_b2c_wide vm_dial_b2c vm_small_model vm_survival_wide/b2b_packaging_2026; do
+  [ -d runs/lab/$r ] && python -m bcmvp.lab interpret runs/lab/$r > $o/interpret-$(echo $r | tr / _).out 2>&1
+done
+python -m bcmvp.lab fees profiles/b2c_parcel_2026.yaml > $o/fees-b2c.out 2>&1
+python -m bcmvp.lab fees profiles/b2b_packaging_2026.yaml > $o/fees-b2b.out 2>&1
+python -m bcmvp.lab belief profiles/b2c_parcel_2026.yaml > $o/belief-b2c.out 2>&1
+python -m bcmvp.lab firewall profiles/b2c_parcel_2026.yaml > $o/firewall-b2c.out 2>&1
+python -m bcmvp.lab selfcheck > $o/selfcheck.out 2>&1
+python -m bcmvp.lab ledger > $o/ledger.out 2>&1
+python -m bcmvp.lab answers runs/lab > $o/answers.out 2>&1
+tar czf /data/logs/lab-summaries.tgz runs/lab/ANSWERS.md runs/lab/answers.csv $o \
+  $(find runs/lab -maxdepth 3 \( -name '*.md' -o -name '*.html' -o -name manifest.json -o -name '*.tsv' \) -size -8M) 2>/dev/null
+EOF
+chown lab:lab "$A"
+/usr/local/bin/bc-run analysis bash "$A" >> "$L" 2>&1
+wait_job analysis
+
+state sync
+/usr/local/bin/bc-sync >> "$L" 2>&1
+. /etc/bearclaw.env
+aws s3 cp --region "$BC_REGION" --only-show-errors /data/logs/lab-summaries.tgz "s3://$BC_BUCKET/summaries/lab-summaries.tgz" >> "$L" 2>&1
+log "s3 objects: $(aws s3 ls --region "$BC_REGION" "s3://$BC_BUCKET" --recursive | wc -l)"
+state done "gate $(spent_ledger) USD"
